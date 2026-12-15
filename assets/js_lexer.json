@@ -1,18 +1,5 @@
+
 {
-    "pattern": [
-        "//[^\\r\\n]*",
-        "/\\*[\\s\\S]*?\\*/",
-        "\"(?:\\\\[\\s\\S]|[^\"\\\\])*\"",
-        "'(?:\\\\[\\s\\S]|[^'\\\\])*'",
-        "`(?:\\\\[\\s\\S]|[^`\\\\])*`",
-        "0[xX][\\da-fA-F](?:_?[\\da-fA-F])*n?",
-        "0[bB][01](?:_?[01])*n?",
-        "0[oO][0-7](?:_?[0-7])*n?",
-        "\\d(?:_?\\d)*n",
-        "(?:\\d(?:_?\\d)*(?:\\.(?:\\d(?:_?\\d)*)?)?|\\.\\d(?:_?\\d)*)(?:[eE][+-]?\\d(?:_?\\d)*)?",
-        "[a-zA-Z_$][a-zA-Z0-9_$]*",
-        "[+\\-*/%=<>!&|^~?:;,.()\\[\\]{}#]"
-    ],
     "keywords": [
         "await", "break", "case", "catch", "class",
         "const", "continue", "debugger", "default", "delete",
@@ -22,27 +9,250 @@
         "return", "super", "switch", "this", "throw",
         "true", "try", "typeof", "var", "void",
         "while", "with", "yield",
-        "as", "async", "from", "get", "meta",
-        "of", "set", "target",
+        "as", "async", "from", "get", "of", "set",
         "implements", "interface", "package",
         "private", "protected", "public", "static"
     ],
-    "operators": [
-        "=", "==", "===", "!=", "!==",
-        "<", ">", "<=", ">=",
-        "=>", "++", "--",
-        "+", "-", "*", "/", "%",
-        "**", "&&", "||", "!",
-        "&", "|", "^", "~",
-        "<<", ">>", ">>>",
-        "+=", "-=", "*=", "/=", "%=",
-        "**=", "&=", "|=", "^=",
-        "<<=", ">>=", ">>>=",
-        "&&=", "||=", "??=",
-        "??", "?."
-    ],
-    "punctuators": [
-        "(", ")", "{", "}", "[", "]",
-        ";", ",", ".", ":", "?"
+    "patterns": [
+        {
+            "type": "COMMENT",
+            "regex": "//[^\\r\\n]*"
+        },
+        {
+            "type": "COMMENT",
+            "regex": "/\\*[\\s\\S]*?\\*/"
+        },
+        {
+            "type": "WHITESPACE",
+            "regex": "\\s+"
+        },
+        {
+            "type": "STRING",
+            "regex": "\"(?:\\\\[\\s\\S]|[^\"\\\\])*\""
+        },
+        {
+            "type": "STRING",
+            "regex": "'(?:\\\\[\\s\\S]|[^'\\\\])*'"
+        },
+        {
+            "type": "TEMPLATE",
+            "regex": "`(?:\\\\[\\s\\S]|[^`\\\\])*`"
+        },
+        {
+            "type": "NUMBER",
+            "regex": "0[xX][\\da-fA-F](?:_?[\\da-fA-F])*n?"
+        },
+        {
+            "type": "NUMBER",
+            "regex": "0[bB][01](?:_?[01])*n?"
+        },
+        {
+            "type": "NUMBER",
+            "regex": "0[oO][0-7](?:_?[0-7])*n?"
+        },
+        {
+            "type": "NUMBER",
+            "regex": "\\d(?:_?\\d)*n"
+        },
+        {
+            "type": "NUMBER",
+            "regex": "(?:\\d(?:_?\\d)*(?:\\.(?:\\d(?:_?\\d)*)?)?|\\.\\d(?:_?\\d)*)(?:[eE][+-]?\\d(?:_?\\d)*)?"
+        },
+        {
+            "type": "IDENTIFIER",
+            "regex": "[a-zA-Z_$][a-zA-Z0-9_$]*"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": ">>>="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "==="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "!=="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "\\*\\*="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "&&="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "\\|\\|="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "\\?\\?="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": ">>>"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "<<="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": ">>="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "=>"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "=="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "!="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "<="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": ">="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "\\+\\+"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "--"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "&&"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "\\|\\|"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "\\?\\?"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "\\?\\."
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "\\*\\*"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "<<"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": ">>"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "\\+="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "-="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "\\*="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "/="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "%="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "&="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "\\|="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "\\^="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "="
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "\\+"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "-"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "\\*"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "/"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "%"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "<"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": ">"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "!"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "&"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "\\|"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "\\^"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "~"
+        },
+        {
+            "type": "OPERATOR",
+            "regex": "\\?="
+        },
+        {
+            "type": "PUNCTUATOR",
+            "regex": "\\.\\.\\."
+        },
+        {
+            "type": "PUNCTUATOR",
+            "regex": "[(){}\\[\\];,.?:#]"
+        }
     ]
 }

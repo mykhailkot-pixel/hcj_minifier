@@ -1,0 +1,112 @@
+{
+    "patterns": [
+        {
+            "type": "COMMENT",
+            "regex": "/\\*[\\s\\S]*?\\*/"
+        },
+        {
+            "type": "CDO",
+            "regex": "<!--"
+        },
+        {
+            "type": "CDC",
+            "regex": "-->"
+        },
+        {
+            "type": "STRING",
+            "regex": "\"(?:\\\\[^\\r\\n]|[^\"\\\\\\r\\n])*\""
+        },
+        {
+            "type": "STRING",
+            "regex": "'(?:\\\\[^\\r\\n]|[^'\\\\\\r\\n])*'"
+        },
+        {
+            "type": "AT_KEYWORD",
+            "regex": "@-?(?:[_a-zA-Z]|[^\\x00-\\x7F])(?:[-_a-zA-Z0-9]|[^\\x00-\\x7F])*"
+        },
+        {
+            "type": "HASH",
+            "regex": "#(?:[-_a-zA-Z0-9]|[^\\x00-\\x7F])+"
+        },
+        {
+            "type": "INCLUDE_MATCH",
+            "regex": "~="
+        },
+        {
+            "type": "DASH_MATCH",
+            "regex": "\\|="
+        },
+        {
+            "type": "PREFIX_MATCH",
+            "regex": "\\^="
+        },
+        {
+            "type": "SUFFIX_MATCH",
+            "regex": "\\$="
+        },
+        {
+            "type": "SUBSTRING_MATCH",
+            "regex": "\\*="
+        },
+        {
+            "type": "COLUMN",
+            "regex": "\\|\\|"
+        },
+        {
+            "type": "FUNCTION",
+            "regex": "-?(?:[_a-zA-Z]|[^\\x00-\\x7F])(?:[-_a-zA-Z0-9]|[^\\x00-\\x7F])*\\("
+        },
+        {
+            "type": "DIMENSION",
+            "regex": "[+-]?(?:[0-9]*\\.[0-9]+|[0-9]+\\.?[0-9]*)(?:[eE][+-]?[0-9]+)?-?(?:[_a-zA-Z]|[^\\x00-\\x7F])(?:[-_a-zA-Z0-9]|[^\\x00-\\x7F])*"
+        },
+        {
+            "type": "PERCENTAGE",
+            "regex": "[+-]?(?:[0-9]*\\.[0-9]+|[0-9]+\\.?[0-9]*)(?:[eE][+-]?[0-9]+)?%"
+        },
+        {
+            "type": "NUMBER",
+            "regex": "[+-]?(?:[0-9]*\\.[0-9]+|[0-9]+\\.?[0-9]*)(?:[eE][+-]?[0-9]+)?"
+        },
+        {
+            "type": "IDENT",
+            "regex": "-?(?:[_a-zA-Z]|[^\\x00-\\x7F])(?:[-_a-zA-Z0-9]|[^\\x00-\\x7F])*"
+        },
+        {
+            "type": "COLON",
+            "regex": ":"
+        },
+        {
+            "type": "SEMICOLON",
+            "regex": ";"
+        },
+        {
+            "type": "COMMA",
+            "regex": ","
+        },
+        {
+            "type": "OPEN_CURLY",
+            "regex": "\\{"
+        },
+        {
+            "type": "CLOSE_CURLY",
+            "regex": "\\}"
+        },
+        {
+            "type": "OPEN_SQUARE",
+            "regex": "\\["
+        },
+        {
+            "type": "CLOSE_SQUARE",
+            "regex": "\\]"
+        },
+        {
+            "type": "OPEN_PAREN",
+            "regex": "\\("
+        },
+        {
+            "type": "CLOSE_PAREN",
+            "regex": "\\)"
+        }
+    ]
+}
