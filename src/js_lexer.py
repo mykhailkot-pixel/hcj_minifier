@@ -16,9 +16,11 @@ class JsTokenType(Enum):
     DELIM = 10
 
 class JsToken:
-    def __init__(self, tokenType: JsTokenType, val: str):
+    def __init__(self, tokenType: JsTokenType, val: str, start: int = -1, end: int = -1):
         self.type: JsTokenType = tokenType
         self.value: str = val
+        self.start = start
+        self.end = end
 
     def __str__(self):
         return f"{self.type.name}: \t{self.value}"
@@ -54,11 +56,11 @@ class JsLexer:
                         tokenType = JsTokenType.KEYWORD
 
                 if tokenType != JsTokenType.WHITESPACE:
-                    tokens.append(JsToken(tokenType, value))
+                    tokens.append(JsToken(tokenType, value, position, match.end()))
                 position = match.end()
                 break
             else:
-                tokens.append(JsToken(JsTokenType.DELIM, text[position]))
+                tokens.append(JsToken(JsTokenType.DELIM, text[position], position, position + 1))
                 position += 1
 
         return tokens

@@ -35,9 +35,11 @@ class CssTokenType(Enum):
 
 
 class CssToken:
-    def __init__(self, tokenType: CssTokenType, val: str):
+    def __init__(self, tokenType: CssTokenType, val: str, start: int = -1, end: int = -1):
         self.type: CssTokenType = tokenType
         self.value: str = val
+        self.start = start
+        self.end = end
 
     def __str__(self):
         return f"{self.type.name}: \t{self.value}"
@@ -68,12 +70,12 @@ class CssLexer:
                 match = pattern.match(text, position)
 
                 if match:
-                    tokens.append(CssToken(tokenType, match.group()))
+                    tokens.append(CssToken(tokenType, match.group(), position, match.end()))
                     position = match.end()
                     break
             else:
                 # Any character not covered by the patterns
-                tokens.append(CssToken(CssTokenType.DELIM, text[position]))
+                tokens.append(CssToken(CssTokenType.DELIM, text[position], position, position + 1))
                 position += 1
 
         return tokens
