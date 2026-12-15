@@ -18,12 +18,10 @@ class JsToken:
         self.value: str = val
         
     def __str__(self):
-        return f"""
-    Type:   {self.type.name},
-    Value:  {self.value.name}"""
+        return f"""{self.type.name}: \t{self.value}"""
 
 class JsLexer:
-    pattern = r'//[^\r\n]*|/\*[\s\S]*?\*/|"(?:\\[\s\S]|[^"\\])*"|\'(?:\\[\s\S]|[^\'\\])*\'|`(?:\\[\s\S]|[^`\\])*`|0[xX][\da-fA-F](?:_?[\da-fA-F])*n?|0[bB][01](?:_?[01])*n?|0[oO][0-7](?:_?[0-7])*n?|\d(?:_?\d)*n|(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?|===|!==|>>>|<<=|>>=|>>>=|\*\*=|&&=|\|\|=|\?\?=|\.\.\.|=>|==|!=|<=|>=|\+\+|--|&&|\|\||\?\?|\?\.|\*\*|<<|>>|\+=|-=|\*=|/=|%=|&=|\|=|\^=|[^\W\d]|[$_][\w$]*|[+\-*/%=<>!&|^~?:;,.()[\]{}#]'
+    pattern = r'//[^\r\n]*|/\*[\s\S]*?\*/|"(?:\\[\s\S]|[^"\\])*"|\'(?:\\[\s\S]|[^\'\\])*\'|`(?:\\[\s\S]|[^`\\])*`|0[xX][\da-fA-F](?:_?[\da-fA-F])*n?|0[bB][01](?:_?[01])*n?|0[oO][0-7](?:_?[0-7])*n?|\d(?:_?\d)*n|(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?|===|!==|>>>=|>>>|<<=|>>=|\*\*=|&&=|\|\|=|\?\?=|\.\.\.|=>|==|!=|<=|>=|\+\+|--|&&|\|\||\?\?|\?\.|\*\*|<<|>>|\+=|-=|\*=|/=|%=|&=|\|=|\^=|[a-zA-Z_$][a-zA-Z0-9_$]*|[+\-*/%=<>!&|^~?:;,.()[\]{}#]'
     keywords = [
         "await", "break", "case", "catch", "class",
         "const", "continue", "debugger", "default", "delete",
@@ -38,24 +36,7 @@ class JsLexer:
         "implements", "interface", "package",
         "private", "protected", "public", "static"
     ]
-    
-    def tokenize(self, text: str) -> list[JsToken]:
-        worded = re.findall(self.pattern, text)
-        tokens = []
-        for tok in worded:
-            tokens.append(self._determine_token(tok))
-            
-            
-    def _determine_token(self, tok: str) -> JsToken:
-        if tok in self.keywords:
-            return JsToken(JsTokenType.KEYWORD, tok)
-        elif tok.isdigit():
-            return JsToken(JsTokenType.NUMBER, tok)
-        elif tok[0] in ["'", '"', '`']:
-            return JsToken(JsTokenType.STRING, tok)
-        elif tok.startswith("//") or tok.startswith("/*"):
-            return JsToken(JsTokenType.COMMENT, tok)
-        elif tok in {
+    operators = [
             "=", "==", "===", "!=", "!==",
             "<", ">", "<=", ">=",
             "=>", "++", "--",
@@ -68,12 +49,33 @@ class JsLexer:
             "<<=", ">>=", ">>>=",
             "&&=", "||=", "??=",
             "??", "?."
-        }:
-            return JsToken(JsTokenType.OPERATOR, tok)
-        elif tok in {
+        ]
+    punctuators = [
             "(", ")", "{", "}", "[", "]",
             ";", ",", ".", ":", "?"
-        } or tok == "...":
+        ]
+    
+    def tokenize(self, text: str) -> list[JsToken]:
+        worded = re.findall(self.pattern, text)
+        tokens = []
+        for tok in worded:
+            tokens.append(self._determine_token(tok))
+        
+        return tokens
+            
+            
+    def _determine_token(self, tok: str) -> JsToken:
+        if tok in self.keywords:
+            return JsToken(JsTokenType.KEYWORD, tok)
+        elif tok.isdigit():
+            return JsToken(JsTokenType.NUMBER, tok)
+        elif tok[0] in ["'", '"', '`']:
+            return JsToken(JsTokenType.STRING, tok)
+        elif tok.startswith("//") or tok.startswith("/*"):
+            return JsToken(JsTokenType.COMMENT, tok)
+        elif tok in self.operators:
+            return JsToken(JsTokenType.OPERATOR, tok)
+        elif tok in self.punctuators or tok == "...":
             return JsToken(JsTokenType.PUNCTUATOR, tok)
         else:
             return JsToken(JsTokenType.IDENTIFIER, tok)
@@ -94,6 +96,10 @@ text = """const x <= 123; // asd
 */
 const y = "12";"""
 
-pattern = r'//[^\r\n]*|/\*[\s\S]*?\*/|"(?:\\[\s\S]|[^"\\])*"|\'(?:\\[\s\S]|[^\'\\])*\'|`(?:\\[\s\S]|[^`\\])*`|0[xX][\da-fA-F](?:_?[\da-fA-F])*n?|0[bB][01](?:_?[01])*n?|0[oO][0-7](?:_?[0-7])*n?|\d(?:_?\d)*n|(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?|===|!==|>>>|<<=|>>=|>>>=|\*\*=|&&=|\|\|=|\?\?=|\.\.\.|=>|==|!=|<=|>=|\+\+|--|&&|\|\||\?\?|\?\.|\*\*|<<|>>|\+=|-=|\*=|/=|%=|&=|\|=|\^=|[^\W\d]|[$_][\w$]*|[+\-*/%=<>!&|^~?:;,.()[\]{}#]'
+tokens = lex.tokenize(text)
 
+for tok in tokens:
+    print(tok)
+    
+pattern = r'//[^\r\n]*|/\*[\s\S]*?\*/|"(?:\\[\s\S]|[^"\\])*"|\'(?:\\[\s\S]|[^\'\\])*\'|`(?:\\[\s\S]|[^`\\])*`|0[xX][\da-fA-F](?:_?[\da-fA-F])*n?|0[bB][01](?:_?[01])*n?|0[oO][0-7](?:_?[0-7])*n?|\d(?:_?\d)*n|(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?|===|!==|>>>=|>>>|<<=|>>=|\*\*=|&&=|\|\|=|\?\?=|\.\.\.|=>|==|!=|<=|>=|\+\+|--|&&|\|\||\?\?|\?\.|\*\*|<<|>>|\+=|-=|\*=|/=|%=|&=|\|=|\^=|[a-zA-Z_$][a-zA-Z0-9_$]*|[+\-*/%=<>!&|^~?:;,.()[\]{}#]' 
 print(re.findall(pattern, text))
