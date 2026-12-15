@@ -363,6 +363,12 @@ def _collect_identifier_maps(graph: DependencyGraph, html_tokens,
                 inline_css.append(value)
             elif name.lower().startswith("on"):
                 inline_js.append((value, True))
+            elif (
+                name.lower() in ("href", "xlink:href")
+                and value.lstrip().lower().startswith("javascript:")
+            ):
+                javascript_url = value.lstrip()[len("javascript:"):]
+                inline_js.append((javascript_url, True))
 
     raw_mode = None
     raw_tag = None
@@ -655,6 +661,24 @@ def _render_html(graph: DependencyGraph, output_path: Path,
                             inline_script = DependencyNode(graph.html_path, "js", script_value)
                             raw_value = '"' + escape(
                                 _minify_external_script(inline_script, js_lexer, shortener),
+                                quote=True,
+                            ) + '"'
+                        elif (
+                            has_value
+                            and name.lower() in ("href", "xlink:href")
+                            and _decode_attribute_value(raw_value).lstrip().lower().startswith("javascript:")
+                        ):
+                            value = _decode_attribute_value(raw_value)
+                            leading_space = value[:len(value) - len(value.lstrip())]
+                            stripped = value.lstrip()
+                            prefix = stripped[:len("javascript:")]
+                            script_value = stripped[len("javascript:"):]
+                            minimized_script = _minify_js(
+                                shortener.mangle_js(script_value, global_script=True),
+                                js_lexer,
+                            )
+                            raw_value = '"' + escape(
+                                leading_space + prefix + minimized_script,
                                 quote=True,
                             ) + '"'
                         elif has_value and name.lower() in {

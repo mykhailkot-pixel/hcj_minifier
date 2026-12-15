@@ -355,6 +355,17 @@ def _javascript_binding_info(tokens, global_names=(), global_blocked=()):
         name for scope_bindings in bindings.values()
         for name in scope_bindings
     }
+    for token in tokens:
+        if token.type != JsTokenType.TEMPLATE:
+            continue
+        for name in all_names | set(global_names):
+            if re.search(
+                r"(?<![A-Za-z0-9_$])"
+                + re.escape(name)
+                + r"(?![A-Za-z0-9_$])",
+                token.value,
+            ):
+                blocked.add(name)
     blocked.update(global_blocked)
     rename_indices = set()
     for index, token in enumerate(tokens):
@@ -377,7 +388,7 @@ def _javascript_binding_info(tokens, global_names=(), global_blocked=()):
         if bound and token.value not in blocked:
             rename_indices.add(index)
 
-    return bindings, rename_indices, blocked, global_object_names
+    return bindings, rename_indices, blocked, global_object_names, binding_indices
 
 
 def _selector_tokens(tokens):
@@ -655,7 +666,7 @@ class IdentifierShortener:
 
     def collect_js(self, source, global_script=True):
         tokens = _significant(self.js_lexer.tokenize(source))
-        self.js_sources.append((tokens, global_script))
+        self.js_sources.append((tokens, global_script, source))
         self.js_reserved.update(
             token.value for token in tokens
             if token.type in (JsTokenType.IDENTIFIER, JsTokenType.KEYWORD)
@@ -665,8 +676,8 @@ class IdentifierShortener:
         js_counts = {}
         analyses = []
         unsafe_dynamic = False
-        for tokens, global_script in self.js_sources:
-            bindings, _, blocked, global_object_names = _javascript_binding_info(tokens)
+        for tokens, global_script, _ in self.js_sources:
+            bindings, _, blocked, global_object_names, _ = _javascript_binding_info(tokens)
             self.js_blocked_names.update(blocked)
             analyses.append((tokens, global_script, bindings))
             if global_script:
@@ -693,16 +704,27 @@ class IdentifierShortener:
                 for name in _dom_names_in_value(value, mode):
                     self._add_dom(name)
 
+        global_names = self.js_global_names | self.js_global_object_names
+        for tokens, _, _ in self.js_sources:
+            for token in tokens:
+                if token.type != JsTokenType.TEMPLATE:
+                    continue
+                self.js_blocked_names.update(
+                    name for name in global_names
+                    if re.search(
+                        r"(?<![A-Za-z0-9_$])"
+                        + re.escape(name)
+                        + r"(?![A-Za-z0-9_$])",
+                        token.value,
+                    )
+                )
+
         for tokens, global_script, bindings in analyses:
             global_names = (
                 self.js_global_names if global_script
                 else self.js_global_object_names
             )
-            global_names = (
-                self.js_global_names if global_script
-                else self.js_global_object_names
-            )
-            _, rename_indices, _, _ = _javascript_binding_info(
+            _, rename_indices, _, _, _ = _javascript_binding_info(
                 tokens,
                 global_names=global_names,
                 global_blocked=self.js_blocked_names,
@@ -750,6 +772,169 @@ class IdentifierShortener:
         for length in count(1):
             for symbols in product(_ALPHABET, repeat=length):
                 yield "".join(symbols)
+
+    def _inline_constants(self, source, source_identity=None):
+        if source_identity is None:
+            source_identity = source
+        tokens = _significant(self.js_lexer.tokenize(source))
+        all_tokens = self.js_lexer.tokenize(source)
+        if not tokens:
+            return source
+
+        _, rename_indices, blocked, _, binding_indices = _javascript_binding_info(tokens)
+        replacements = []
+        seen_declarations = set()
+
+        for const_index, token in enumerate(tokens):
+            if token.type != JsTokenType.KEYWORD or token.value != "const":
+                continue
+            if (
+                const_index >= 2
+                and tokens[const_index - 1].value == "("
+                and tokens[const_index - 2].value == "for"
+            ):
+                continue
+            if const_index and tokens[const_index - 1].value == "export":
+                continue
+
+            declaration_bindings = _variable_binding_indices(
+                tokens, const_index, set()
+            )
+            if len(declaration_bindings) != 1:
+                continue
+            name_index = declaration_bindings[0]
+            name = tokens[name_index].value
+            if name in blocked or name in seen_declarations:
+                continue
+            seen_declarations.add(name)
+            if sum(bound_name == name for bound_name in binding_indices.values()) != 1:
+                continue
+            if name_index + 2 >= len(tokens) or tokens[name_index + 1].value != "=":
+                continue
+
+            value_index = name_index + 2
+            value_token = tokens[value_index]
+            if not (
+                value_token.type in (JsTokenType.NUMBER, JsTokenType.STRING)
+                or (
+                    value_token.type == JsTokenType.KEYWORD
+                    and value_token.value in ("false", "null", "true")
+                )
+            ):
+                continue
+
+            next_index = value_index + 1
+            has_semicolon = next_index < len(tokens) and tokens[next_index].value == ";"
+            if has_semicolon:
+                end = tokens[next_index].end
+            elif next_index == len(tokens) or tokens[next_index].value == "}":
+                end = value_token.end
+            else:
+                gap = source[value_token.end:tokens[next_index].start]
+                if not re.search(r"[\r\n\u2028\u2029]", gap):
+                    continue
+                if tokens[next_index].value in {
+                    "(", "[", ".", "?.", "?", ":", ",", "=", "+=", "-=",
+                    "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
+                    ">>>=", "**=", "&&=", "||=", "??=", "in", "instanceof",
+                    "of", "+", "-", "*", "/", "%", "**", "&&", "||", "??",
+                    "==", "===", "!=", "!==", "<", ">", "<=", ">=", "&",
+                    "|", "^", "<<", ">>", ">>>", "++", "--",
+                }:
+                    continue
+                if tokens[next_index].type == JsTokenType.TEMPLATE:
+                    continue
+                end = value_token.end
+
+            if any(
+                item.type == JsTokenType.COMMENT
+                and token.start <= item.start < end
+                for item in all_tokens
+            ):
+                continue
+
+            uses = []
+            safe = True
+            for index, occurrence in enumerate(tokens):
+                if (
+                    occurrence.type != JsTokenType.IDENTIFIER
+                    or occurrence.value != name
+                    or index == name_index
+                ):
+                    continue
+                if occurrence.start < token.start:
+                    safe = False
+                    break
+                if _is_js_shorthand(tokens, index):
+                    safe = False
+                    break
+                if _is_js_property_or_key(tokens, index):
+                    continue
+                if (
+                    index not in rename_indices
+                    or _is_js_write_reference(tokens, index)
+                    or _is_js_destructuring_assignment(tokens, index)
+                    or (
+                        index + 1 < len(tokens)
+                        and tokens[index + 1].value == "as"
+                    )
+                ):
+                    safe = False
+                    break
+
+                replacement = value_token.value
+                if (
+                    index > 0
+                    and tokens[index - 1].value == "new"
+                ) or (
+                    value_token.type == JsTokenType.NUMBER
+                    and index + 1 < len(tokens)
+                    and tokens[index + 1].value in (".", "?.")
+                ):
+                    replacement = "(" + replacement + ")"
+                uses.append((occurrence.start, occurrence.end, replacement))
+
+            if not safe:
+                continue
+            if any(
+                other_source != source_identity
+                and any(
+                    (
+                        other.type == JsTokenType.IDENTIFIER
+                        and self.js_map.get(other.value, other.value) == name
+                    )
+                    or (
+                        other.type == JsTokenType.TEMPLATE
+                        and re.search(
+                            r"(?<![A-Za-z0-9_$])"
+                            + re.escape(name)
+                            + r"(?![A-Za-z0-9_$])",
+                            other.value,
+                        )
+                    )
+                    for other in other_tokens
+                )
+                for other_tokens, _, other_source in self.js_sources
+            ):
+                continue
+
+            declaration_cost = (
+                len("const") + 1 + len(name) + 1 + len(value_token.value)
+                + (1 if has_semicolon else 0)
+            )
+            replacement_cost = sum(
+                len(replacement) - len(name)
+                for _, _, replacement in uses
+            )
+            if declaration_cost <= replacement_cost:
+                continue
+
+            replacements.extend(uses)
+            replacements.append((token.start, end, ""))
+
+        for start, end, replacement in sorted(replacements, reverse=True):
+            source = source[:start] + replacement + source[end:]
+        return source
 
     def mangle_html_value(self, value, attribute):
         attribute = attribute.lower()
@@ -815,12 +1000,13 @@ class IdentifierShortener:
         return source
 
     def mangle_js(self, source, global_script=True):
+        source_identity = source
         tokens = _significant(self.js_lexer.tokenize(source))
         global_names = (
             self.js_global_names if global_script
             else self.js_global_object_names
         )
-        _, rename_indices, _, _ = _javascript_binding_info(
+        _, rename_indices, _, _, _ = _javascript_binding_info(
             tokens,
             global_names=global_names,
             global_blocked=self.js_blocked_names,
@@ -847,7 +1033,7 @@ class IdentifierShortener:
 
         for start, end, replacement in sorted(replacements, reverse=True):
             source = source[:start] + replacement + source[end:]
-        return source
+        return self._inline_constants(source, source_identity=source_identity)
 
 
 def _is_js_property_or_key(tokens, index):
@@ -872,6 +1058,46 @@ def _is_js_property_or_key(tokens, index):
             and tokens[index - 1].value in ("{", ",", "get", "set", "async")
         ):
             return True
+    return False
+
+
+def _is_js_shorthand(tokens, index):
+    return (
+        index > 0
+        and index + 1 < len(tokens)
+        and tokens[index - 1].value in ("{", ",")
+        and tokens[index + 1].value in ("}", ",")
+    )
+
+
+def _is_js_write_reference(tokens, index):
+    assignment_operators = {
+        "=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=",
+        ">>>=", "&=", "|=", "^=", "&&=", "||=", "??=",
+    }
+    return (
+        index > 0
+        and tokens[index - 1].value in ("++", "--", "break", "continue", "delete")
+    ) or (
+        index + 1 < len(tokens)
+        and tokens[index + 1].value in assignment_operators | {"++", "--"}
+    )
+
+
+def _is_js_destructuring_assignment(tokens, index):
+    for opening in range(index - 1, -1, -1):
+        if tokens[opening].value not in ("[", "{"):
+            continue
+        closing = _matching_close(tokens, opening)
+        if closing is None or closing < index:
+            continue
+        if closing + 1 < len(tokens) and tokens[closing + 1].value in {
+            "=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=",
+            ">>>=", "&=", "|=", "^=",
+        }:
+            return True
+        if tokens[opening].value == "{":
+            break
     return False
 
 

@@ -1,0 +1,92 @@
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from hcjm import build_bundle
+from src.css_lexer import CssLexer
+from src.identifier_mangler import IdentifierShortener
+from src.js_lexer import JsLexer
+
+
+class ConstantInliningTests(unittest.TestCase):
+    def shorten(self, source, other_sources=()):
+        shortener = IdentifierShortener(JsLexer(), CssLexer())
+        shortener.collect_js(source)
+        for other_source in other_sources:
+            shortener.collect_js(other_source)
+        shortener.build()
+        return shortener.mangle_js(source)
+
+    def test_inlines_when_replacements_save_bytes(self):
+        source = "const longName=12345678901234567890;console.log(longName);"
+        result = self.shorten(source)
+        self.assertNotIn("const ", result)
+        self.assertIn("console.log(12345678901234567890)", result)
+
+        repeated = (
+            "const longName=12345678901234567890;"
+            "console.log(longName,longName,longName);"
+        )
+        self.assertIn("const ", self.shorten(repeated))
+
+    def test_respects_size_threshold_after_name_shortening(self):
+        ten_uses = "const g=20;" + "console.log(g);" * 10
+        eleven_uses = "const g=20;" + "console.log(g);" * 11
+        self.assertNotIn("const ", self.shorten(ten_uses))
+        self.assertIn("const ", self.shorten(eleven_uses))
+
+    def test_inlines_literals_without_duplicating_expressions(self):
+        string_result = self.shorten('const text="hello";console.log(text);')
+        self.assertNotIn("const ", string_result)
+        self.assertIn('console.log("hello")', string_result)
+
+        property_result = self.shorten("const number=20;console.log(number.toString());")
+        self.assertIn("(20).toString()", property_result)
+
+        expression = "const value=makeValue();console.log(value);"
+        self.assertIn("const ", self.shorten(expression))
+
+    def test_preserves_shadowed_early_and_shorthand_references(self):
+        cases = (
+            "const g=20;function f(g){return g;}",
+            "console.log(g);const g=20;",
+            "const g=20;const obj={g};",
+            "for(const g=20;g<21;g++){console.log(g);}",
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                self.assertIn("const ", self.shorten(source))
+
+    def test_keeps_free_reference_outside_local_binding(self):
+        source = "function f(){const g=20;return g;}function h(){return g;}"
+        result = self.shorten(source)
+        self.assertIn("return 20", result)
+        self.assertIn("return g", result)
+
+    def test_keeps_constants_referenced_by_another_script(self):
+        result = self.shorten("const shared=20;", ("console.log(shared);",))
+        self.assertIn("const ", result)
+
+    def test_minifies_javascript_url_references_consistently(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            html = root / "index.html"
+            html.write_text(
+                '<script src="main.js"></script>'
+                '<a href="javascript:alert(shared)">run</a>',
+                encoding="utf-8",
+            )
+            (root / "main.js").write_text(
+                "const shared=20;console.log(shared);",
+                encoding="utf-8",
+            )
+
+            bundled, _ = build_bundle(html, root / "out.html")
+
+        self.assertIn("const ", bundled)
+        self.assertNotIn("shared", bundled)
+        self.assertIn('href="javascript:alert(', bundled)
+
+
+if __name__ == "__main__":
+    unittest.main()
