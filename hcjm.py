@@ -9,6 +9,7 @@ from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from src.css_lexer import CssLexer, CssToken, CssTokenType
 from src.html_lexer import HTMLLexer, HTMLToken, HTMLTokenType
+from src.identifier_mangler import IdentifierShortener
 from src.js_lexer import JsLexer, JsToken, JsTokenType
 
 
@@ -311,8 +312,118 @@ _CSS_IMPORT = re.compile(
 )
 
 
+def _discover_css_dependencies(graph: DependencyGraph, css_lexer: CssLexer, inline_css):
+    queue = [
+        (node.path, node.content)
+        for node in graph.nodes.values()
+        if node.kind == "css"
+    ]
+    queue.extend((graph.html_path, source) for source in inline_css)
+    visited = set()
+
+    while queue:
+        source_path, source = queue.pop()
+        key = (source_path, source)
+        if key in visited:
+            continue
+        visited.add(key)
+
+        for token in css_lexer.tokenize(source):
+            if token.type != CssTokenType.AT_KEYWORD or token.value.lower() != "@import":
+                continue
+            match = _CSS_IMPORT.match(source, token.start)
+            if not match:
+                continue
+            reference = next((value for value in match.groups()[:3] if value is not None), "")
+            dependency = graph.add_dependency(source_path, reference, "css")
+            if dependency:
+                queue.append((dependency.path, dependency.content))
+
+
+def _collect_identifier_maps(graph: DependencyGraph, html_tokens,
+                             html_lexer: HTMLLexer, css_lexer: CssLexer,
+                             js_lexer: JsLexer):
+    shortener = IdentifierShortener(js_lexer, css_lexer)
+    inline_css = []
+    inline_js = []
+    for tag in _iter_tags(html_tokens):
+        shortener.css_reserved.add(tag.name)
+        for name, has_value, raw_value in tag.attributes:
+            shortener.css_reserved.add(name)
+            if not has_value:
+                continue
+            value = _decode_attribute_value(raw_value)
+            if name.lower() == "id":
+                shortener.add_html_id(value)
+            elif name.lower() == "class":
+                shortener.add_html_classes(value)
+            else:
+                shortener.add_html_id_reference(value, name)
+            if name.lower() == "style":
+                inline_css.append(value)
+            elif name.lower().startswith("on"):
+                inline_js.append((value, True))
+
+    raw_mode = None
+    raw_tag = None
+    raw_js_global = True
+    index = 0
+    while index < len(html_tokens):
+        token = html_tokens[index]
+        if token.type in (HTMLTokenType.TAG_OPEN, HTMLTokenType.END_TAG_OPEN):
+            tag = _parse_tag_at(html_tokens, index)
+            if tag:
+                if tag.is_end and tag.name == raw_tag:
+                    raw_mode = None
+                    raw_tag = None
+                    raw_js_global = True
+                elif not tag.is_end and not tag.is_self_closing and tag.name in ("script", "style"):
+                    raw_tag = tag.name
+                    if tag.name == "style":
+                        raw_mode = "css"
+                        raw_js_global = True
+                    elif _attribute_value(tag, "src"):
+                        raw_mode = None
+                    elif _is_javascript_type(_attribute_value(tag, "type")):
+                        raw_mode = "js"
+                        raw_js_global = _attribute_value(tag, "type").strip().lower() != "module"
+                    else:
+                        raw_mode = None
+                        raw_js_global = True
+                index = tag.end_index + 1
+                continue
+        elif token.type == HTMLTokenType.TEXT:
+            if raw_mode == "css":
+                inline_css.append(token.value)
+            elif raw_mode == "js":
+                inline_js.append((token.value, raw_js_global))
+        index += 1
+
+    _discover_css_dependencies(graph, css_lexer, inline_css)
+    for source in inline_css:
+        shortener.collect_css(source)
+    for source, global_script in inline_js:
+        shortener.collect_js(source, global_script=global_script)
+    for tag in _iter_tags(html_tokens):
+        if tag.name != "script" or tag.is_end:
+            continue
+        reference = _attribute_value(tag, "src")
+        node = graph.html_dependencies.get((tag.name, reference))
+        if node:
+            shortener.collect_js(
+                node.content,
+                global_script=_attribute_value(tag, "type").strip().lower() != "module",
+            )
+    for node in graph.nodes.values():
+        if node.kind == "css":
+            shortener.collect_css(node.content)
+    shortener.build()
+    return shortener
+
+
 def _bundle_css(source: str, source_path: Path, graph: DependencyGraph,
-                css_lexer: CssLexer, output_path: Path, stack=()):
+                css_lexer: CssLexer, output_path: Path,
+                shortener: IdentifierShortener, stack=()):
     if source_path in stack:
         chain = " -> ".join(str(path) for path in (*stack, source_path))
         raise ValueError(f"CSS @import cycle detected: {chain}")
@@ -340,6 +451,7 @@ def _bundle_css(source: str, source_path: Path, graph: DependencyGraph,
             graph,
             css_lexer,
             output_path,
+            shortener,
             (*stack, source_path),
         )
         if modifier:
@@ -363,6 +475,7 @@ def _bundle_css(source: str, source_path: Path, graph: DependencyGraph,
     if re.search(r"</style", source, re.IGNORECASE):
         raise ValueError(f"Cannot safely inline </style in {source_path}")
 
+    source = shortener.mangle_css(source)
     return _minify_css(source, css_lexer)
 
 
@@ -417,7 +530,12 @@ def _rebase_html_url(reference: str, source_path: Path, output_path: Path):
     return urlunsplit(("", "", quote(relative, safe="/-._~"), url.query, url.fragment))
 
 
-def _minify_external_script(node: DependencyNode, js_lexer: JsLexer):
+def _minify_external_script(
+    node: DependencyNode,
+    js_lexer: JsLexer,
+    shortener: IdentifierShortener,
+    global_script=True,
+):
     tokens = js_lexer.tokenize(node.content)
     for index, token in enumerate(tokens):
         if token.type != JsTokenType.KEYWORD or token.value != "import":
@@ -430,11 +548,15 @@ def _minify_external_script(node: DependencyNode, js_lexer: JsLexer):
 
     if re.search(r"</script", node.content, re.IGNORECASE):
         raise ValueError(f"Cannot safely inline </script in {node.path}")
-    return _minify_js(node.content, js_lexer)
+    return _minify_js(
+        shortener.mangle_js(node.content, global_script=global_script),
+        js_lexer,
+    )
 
 
 def _render_html(graph: DependencyGraph, output_path: Path,
-                 html_lexer: HTMLLexer, css_lexer: CssLexer, js_lexer: JsLexer):
+                 html_lexer: HTMLLexer, css_lexer: CssLexer, js_lexer: JsLexer,
+                 shortener: IdentifierShortener):
     tokens = html_lexer.tokenize(graph.root.content)
     output = []
     raw_tag = None
@@ -481,6 +603,7 @@ def _render_html(graph: DependencyGraph, output_path: Path,
                         graph,
                         css_lexer,
                         output_path,
+                        shortener,
                     )
                     style_attributes = [
                         attribute for attribute in tag.attributes
@@ -495,7 +618,12 @@ def _render_html(graph: DependencyGraph, output_path: Path,
                         raise ValueError(
                             f"Cannot inline async/defer script without changing execution order: {dependency.path}"
                         )
-                    script = _minify_external_script(dependency, js_lexer)
+                    script = _minify_external_script(
+                        dependency,
+                        js_lexer,
+                        shortener,
+                        global_script=_attribute_value(tag, "type").strip().lower() != "module",
+                    )
                     script_attributes = [
                         attribute for attribute in tag.attributes
                         if attribute[0].lower() not in {
@@ -508,28 +636,43 @@ def _render_html(graph: DependencyGraph, output_path: Path,
                 else:
                     attributes = []
                     for name, has_value, raw_value in tag.attributes:
-                        if has_value and name.lower() == "style":
+                        if has_value and name.lower() in ("id", "class"):
+                            value = _decode_attribute_value(raw_value)
+                            value = shortener.mangle_html_value(value, name)
+                            raw_value = '"' + escape(value, quote=True) + '"'
+                        elif has_value and name.lower() == "style":
                             css_value = _bundle_css(
                                 _decode_attribute_value(raw_value),
                                 graph.html_path,
                                 graph,
                                 css_lexer,
                                 output_path,
+                                shortener,
                             )
                             raw_value = '"' + escape(css_value, quote=True) + '"'
                         elif has_value and name.lower().startswith("on"):
                             script_value = _decode_attribute_value(raw_value)
                             inline_script = DependencyNode(graph.html_path, "js", script_value)
                             raw_value = '"' + escape(
-                                _minify_external_script(inline_script, js_lexer),
+                                _minify_external_script(inline_script, js_lexer, shortener),
                                 quote=True,
                             ) + '"'
                         elif has_value and name.lower() in {
                             "href", "src", "poster", "data", "action", "formaction", "cite", "background"
                         }:
                             value = _decode_attribute_value(raw_value)
+                            value = shortener.mangle_html_value(value, name)
                             rebased = _rebase_html_url(value, graph.html_path, output_path)
                             raw_value = f'"{rebased}"'
+                        elif has_value and name.lower() in {
+                            "aria-activedescendant", "aria-controls", "aria-describedby",
+                            "aria-details", "aria-errormessage", "aria-flowto",
+                            "aria-labelledby", "aria-owns", "form", "for", "headers",
+                            "itemref", "list", "usemap", "xlink:href",
+                        }:
+                            value = _decode_attribute_value(raw_value)
+                            value = shortener.mangle_html_value(value, name)
+                            raw_value = '"' + escape(value, quote=True) + '"'
                         attributes.append((name, has_value, raw_value))
                     output.append(_render_tag(tag, attributes))
                     if not tag.is_self_closing and tag.name in ("script", "style"):
@@ -552,11 +695,19 @@ def _render_html(graph: DependencyGraph, output_path: Path,
                 graph,
                 css_lexer,
                 output_path,
+                shortener,
             )
             output.append(css)
         elif token.type == HTMLTokenType.TEXT and raw_tag == "script" and _is_javascript_type(raw_script_type):
             inline_script = DependencyNode(graph.html_path, "js", token.value)
-            output.append(_minify_external_script(inline_script, js_lexer))
+            output.append(
+                _minify_external_script(
+                    inline_script,
+                    js_lexer,
+                    shortener,
+                    global_script=raw_script_type.strip().lower() != "module",
+                )
+            )
         else:
             output.append(token.value)
         index += 1
@@ -569,7 +720,23 @@ def build_bundle(html_path: Path, output_path: Path):
     css_lexer = CssLexer()
     js_lexer = JsLexer()
     graph = DependencyGraph(html_path, html_lexer)
-    return _render_html(graph, output_path.resolve(), html_lexer, css_lexer, js_lexer), graph
+    html_tokens = html_lexer.tokenize(graph.root.content)
+    shortener = _collect_identifier_maps(
+        graph,
+        html_tokens,
+        html_lexer,
+        css_lexer,
+        js_lexer,
+    )
+    bundled = _render_html(
+        graph,
+        output_path.resolve(),
+        html_lexer,
+        css_lexer,
+        js_lexer,
+        shortener,
+    )
+    return bundled, graph
 
 
 def main(argv=None):
