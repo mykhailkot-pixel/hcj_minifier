@@ -1,0 +1,62 @@
+{
+    "data_patterns": [
+        {
+            "type": "COMMENT",
+            "regex": "<!--[\\s\\S]*?(?:-->|$)"
+        },
+        {
+            "type": "DOCTYPE",
+            "regex": "(?i:<!doctype\\b[^>]*>)"
+        },
+        {
+            "type": "DECLARATION",
+            "regex": "<![^>]*>"
+        },
+        {
+            "type": "PROCESSING_INSTRUCTION",
+            "regex": "<\\?[\\s\\S]*?\\?>"
+        },
+        {
+            "type": "END_TAG_OPEN",
+            "regex": "</"
+        },
+        {
+            "type": "TAG_OPEN",
+            "regex": "<"
+        },
+        {
+            "type": "TEXT",
+            "regex": "[^<]+"
+        }
+    ],
+    "tag_patterns": [
+        {
+            "type": "WHITESPACE",
+            "regex": "\\s+"
+        },
+        {
+            "type": "SELF_CLOSING_TAG_END",
+            "regex": "/>"
+        },
+        {
+            "type": "TAG_END",
+            "regex": ">"
+        },
+        {
+            "type": "EQUALS",
+            "regex": "="
+        },
+        {
+            "type": "STRING",
+            "regex": "\"[^\"]*\"|'[^']*'"
+        },
+        {
+            "type": "ATTRIBUTE_VALUE",
+            "regex": "[^\\s\"'=<>`]+"
+        },
+        {
+            "type": "NAME",
+            "regex": "[^\\s\"'<>/=]+"
+        }
+    ]
+}

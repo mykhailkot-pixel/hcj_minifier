@@ -17,18 +17,15 @@ tokens = lex.tokenize(text)
 for tok in tokens:
     print(tok)
 
-from css_lexer import CssLexer
+from html_lexer import HTMLLexer
 
-lexer = CssLexer()
+lexer = HTMLLexer()
 
 text = """
-@media screen and (max-width: 768px) {
-    #container {
-        width: 100%;
-        background: rgb(255, 0, 0);
-        margin: 10px 2rem;
-    }
-}
+<link rel="stylesheet" href="style.css">
+<div id="dino">&</div>
+<div id="cactus">#</div>
+<script src="script.js"></script>
 """
 
 tokens = lexer.tokenize(text)
