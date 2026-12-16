@@ -8,6 +8,7 @@ import sys
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from src.css_lexer import CssLexer, CssToken, CssTokenType
+from src.css_minifier import minify_css_values
 from src.html_lexer import HTMLLexer, HTMLToken, HTMLTokenType
 from src.identifier_mangler import IdentifierShortener
 from src.js_lexer import JsLexer, JsToken, JsTokenType
@@ -352,16 +353,24 @@ def _css_space_is_optional(previous: CssToken, current: CssToken):
 
 
 def _minify_css(source: str, lexer: CssLexer):
+    source = minify_css_values(source, lexer)
     tokens = lexer.tokenize(source)
     output = []
     previous = None
     cursor = 0
     pending_space = False
 
-    for token in tokens:
+    for index, token in enumerate(tokens):
         gap = source[cursor:token.start]
         pending_space = pending_space or bool(gap)
         cursor = token.end
+
+        if (
+            token.type == CssTokenType.SEMICOLON
+            and index + 1 < len(tokens)
+            and tokens[index + 1].type == CssTokenType.CLOSE_CURLY
+        ):
+            continue
 
         if token.type == CssTokenType.COMMENT:
             if token.value.startswith("/*!"):
