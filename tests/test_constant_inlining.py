@@ -4,7 +4,7 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from hcjm import build_bundle, main
+from hcjm import HTMLTag, _render_tag, build_bundle, main
 from src.css_lexer import CssLexer
 from src.identifier_mangler import IdentifierShortener
 from src.js_lexer import JsLexer
@@ -87,7 +87,7 @@ class ConstantInliningTests(unittest.TestCase):
 
         self.assertIn("const ", bundled)
         self.assertNotIn("shared", bundled)
-        self.assertIn('href="javascript:alert(', bundled)
+        self.assertIn("href=javascript:alert(", bundled)
 
     def test_dynamic_dom_selectors_report_how_to_fix_them(self):
         with TemporaryDirectory() as directory:
@@ -98,7 +98,7 @@ class ConstantInliningTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (root / "main.js").write_text(
-                "const element=document.getElementById(id);",
+                "const unused=1;\nconst element=document.getElementById(id);",
                 encoding="utf-8",
             )
 
@@ -108,8 +108,85 @@ class ConstantInliningTests(unittest.TestCase):
 
         self.assertEqual(result, 1)
         self.assertIn("computes a selector or class name dynamically", error_output.getvalue())
+        self.assertIn(f"{root / 'main.js'}:2 (token 'id')", error_output.getvalue())
         self.assertIn("Fix: use literal strings for DOM IDs and classes", error_output.getvalue())
         self.assertIn('document.getElementById("app")', error_output.getvalue())
+
+    def test_class_list_toggle_force_is_not_a_dynamic_class(self):
+        shortener = IdentifierShortener(JsLexer(), CssLexer())
+        shortener.add_html_classes("active")
+        shortener.collect_js('button.classList.toggle("active", isActive);')
+
+        shortener.build()
+
+    def test_dynamic_inline_script_reports_html_location(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            html = root / "index.html"
+            html.write_text(
+                "<html>\n<body>\n<div id=\"app\"></div>\n<script>\n"
+                "document.getElementById(id);\n</script>\n</body>\n</html>",
+                encoding="utf-8",
+            )
+
+            error_output = StringIO()
+            with redirect_stderr(error_output):
+                result = main([str(html), str(root / "out.html")])
+
+        self.assertEqual(result, 1)
+        self.assertIn(f"{html}:5 (token 'id')", error_output.getvalue())
+
+
+class HtmlMinificationTests(unittest.TestCase):
+    def test_unquotes_only_valid_unquoted_attribute_values(self):
+        tag = HTMLTag(
+            "section",
+            "<",
+            ">",
+            False,
+            False,
+            [
+                ("class", True, '"v"'),
+                ("title", True, '"two words"'),
+                ("data-code", True, '"a=b"'),
+            ],
+            0,
+        )
+
+        self.assertEqual(
+            _render_tag(tag),
+            '<section class=v title="two words" data-code="a=b">',
+        )
+
+    def test_removes_default_input_type_and_minifies_boolean_attributes(self):
+        tag = HTMLTag(
+            "input",
+            "<",
+            ">",
+            False,
+            False,
+            [
+                ("id", True, '"w"'),
+                ("type", True, '"text"'),
+                ("disabled", True, '"disabled"'),
+            ],
+            0,
+        )
+
+        self.assertEqual(_render_tag(tag), "<input id=w disabled>")
+
+    def test_keeps_quoted_values_on_self_closing_tags(self):
+        tag = HTMLTag(
+            "svg",
+            "<",
+            "/>",
+            False,
+            True,
+            [("viewBox", True, '"0 0 10 10"')],
+            0,
+        )
+
+        self.assertEqual(_render_tag(tag), '<svg viewBox="0 0 10 10"/>')
 
 
 if __name__ == "__main__":

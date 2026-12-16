@@ -491,7 +491,12 @@ def _string_value(tokens):
 
 def _selector_literal_operations(tokens):
     operations = []
-    dynamic = False
+    dynamic_tokens = []
+
+    def mark_dynamic(token):
+        if token is not None and token not in dynamic_tokens:
+            dynamic_tokens.append(token)
+
     simple_selectors = {
         "getElementById": "id",
         "getElementsByClassName": "classes",
@@ -521,15 +526,20 @@ def _selector_literal_operations(tokens):
         if mode and index and tokens[index - 1].value == ".":
             arguments = _call_arguments(tokens, index + 1)
             if arguments is None:
-                dynamic = True
+                mark_dynamic(token)
                 continue
             if not arguments:
-                dynamic = True
+                mark_dynamic(token)
                 continue
-            for argument in arguments[:1] if mode != "class" else arguments:
+            class_arguments = (
+                arguments
+                if mode == "class" and method in ("add", "remove")
+                else arguments[:1]
+            )
+            for argument in class_arguments:
                 value = _string_value(argument)
                 if value is None:
-                    dynamic = True
+                    mark_dynamic(argument[0] if argument else token)
                 elif mode == "class":
                     operations.append((argument[0], mode))
                 else:
@@ -538,18 +548,21 @@ def _selector_literal_operations(tokens):
         if method == "setAttribute" and index and tokens[index - 1].value == ".":
             arguments = _call_arguments(tokens, index + 1)
             if arguments is None or not arguments:
-                dynamic = True
+                mark_dynamic(token)
                 continue
             attribute = _string_value(arguments[0])
             if attribute is not None and attribute.lower() in ("id", "class"):
                 if len(arguments) < 2 or _string_value(arguments[1]) is None:
-                    dynamic = True
+                    mark_dynamic(
+                        arguments[1][0] if len(arguments) >= 2 and arguments[1]
+                        else token
+                    )
                 else:
                     operations.append(
                         (arguments[1][0], "id" if attribute.lower() == "id" else "classes")
                     )
             elif attribute is None:
-                dynamic = True
+                mark_dynamic(arguments[0][0] if arguments[0] else token)
 
     for index, token in enumerate(tokens):
         if token.value not in ("id", "className") or index < 1 or tokens[index - 1].value != ".":
@@ -557,7 +570,7 @@ def _selector_literal_operations(tokens):
         if index + 1 >= len(tokens) or tokens[index + 1].value != "=":
             continue
         if index + 2 >= len(tokens) or tokens[index + 2].type != JsTokenType.STRING:
-            dynamic = True
+            mark_dynamic(tokens[index + 2] if index + 2 < len(tokens) else token)
             continue
         operations.append((tokens[index + 2], "id" if token.value == "id" else "classes"))
 
@@ -574,7 +587,7 @@ def _selector_literal_operations(tokens):
                 (token, "id" if tokens[index - 2].value == "id" else "classes")
             )
 
-    return operations, dynamic
+    return operations, dynamic_tokens
 
 
 def _dom_names_in_value(value, mode):
@@ -602,7 +615,6 @@ class IdentifierShortener:
         self.css_reserved = set()
         self.js_reserved = set()
         self._order = {}
-        self._dynamic_selector = False
         self.dom_map = {}
         self.js_map = {}
 
@@ -664,9 +676,13 @@ class IdentifierShortener:
             if value.startswith("#"):
                 self._add_dom(value[1:])
 
-    def collect_js(self, source, global_script=True):
+    def collect_js(
+        self, source, global_script=True, source_path=None, line_offset=0
+    ):
         tokens = _significant(self.js_lexer.tokenize(source))
-        self.js_sources.append((tokens, global_script, source))
+        self.js_sources.append(
+            (tokens, global_script, source, source_path, line_offset)
+        )
         self.js_reserved.update(
             token.value for token in tokens
             if token.type in (JsTokenType.IDENTIFIER, JsTokenType.KEYWORD)
@@ -676,7 +692,8 @@ class IdentifierShortener:
         js_counts = {}
         analyses = []
         unsafe_dynamic = False
-        for tokens, global_script, _ in self.js_sources:
+        dynamic_locations = []
+        for tokens, global_script, source, source_path, line_offset in self.js_sources:
             bindings, _, blocked, global_object_names, _ = _javascript_binding_info(tokens)
             self.js_blocked_names.update(blocked)
             analyses.append((tokens, global_script, bindings))
@@ -694,18 +711,31 @@ class IdentifierShortener:
                 ):
                     unsafe_dynamic = True
 
-            operations, dynamic = _selector_literal_operations(tokens)
-            self._dynamic_selector = self._dynamic_selector or dynamic
+            operations, dynamic_tokens = _selector_literal_operations(tokens)
+
+            def record_dynamic(token):
+                dynamic_locations.append(
+                    (
+                        str(source_path)
+                        if source_path is not None
+                        else "<JavaScript source>",
+                        line_offset + 1 + source.count("\n", 0, token.start),
+                        token.value,
+                    )
+                )
+
+            for token in dynamic_tokens:
+                record_dynamic(token)
             for token, mode in operations:
                 value = _string_value([token])
                 if value is None or "\\" in value:
-                    self._dynamic_selector = True
+                    record_dynamic(token)
                     continue
                 for name in _dom_names_in_value(value, mode):
                     self._add_dom(name)
 
         global_names = self.js_global_names | self.js_global_object_names
-        for tokens, _, _ in self.js_sources:
+        for tokens, _, _, _, _ in self.js_sources:
             for token in tokens:
                 if token.type != JsTokenType.TEMPLATE:
                     continue
@@ -734,9 +764,11 @@ class IdentifierShortener:
                 js_counts[name] = js_counts.get(name, 0) + 1
                 self._order.setdefault(name, len(self._order))
 
-        if self._dynamic_selector and self.dom_counts:
+        if dynamic_locations and self.dom_counts:
+            source_path, line, token = dynamic_locations[0]
             raise ValueError(
-                "Cannot safely shorten DOM identifiers because JavaScript computes a "
+                f"Cannot safely shorten DOM identifiers at {source_path}:{line} "
+                f"(token {token!r}) because JavaScript computes a "
                 "selector or class name dynamically. The tool cannot determine which "
                 "HTML/CSS names to update, so shortening them could break DOM lookups "
                 "or generated classes.\n"
@@ -920,7 +952,7 @@ class IdentifierShortener:
                     )
                     for other in other_tokens
                 )
-                for other_tokens, _, other_source in self.js_sources
+                for other_tokens, _, other_source, _, _ in self.js_sources
             ):
                 continue
 

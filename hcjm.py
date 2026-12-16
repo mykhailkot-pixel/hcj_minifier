@@ -13,6 +13,14 @@ from src.identifier_mangler import IdentifierShortener
 from src.js_lexer import JsLexer, JsToken, JsTokenType
 
 
+_BOOLEAN_ATTRIBUTES = frozenset({
+    "allowfullscreen", "async", "autofocus", "autoplay", "checked", "controls",
+    "default", "defer", "disabled", "formnovalidate", "hidden", "inert", "ismap",
+    "itemscope", "loop", "multiple", "muted", "nomodule", "novalidate", "open",
+    "playsinline", "readonly", "required", "reversed", "selected",
+})
+
+
 @dataclass
 class DependencyNode:
     path: Path
@@ -36,6 +44,7 @@ class HTMLTag:
     is_self_closing: bool
     attributes: list
     end_index: int
+    start_index: int = 0
 
 
 class DependencyGraph:
@@ -156,6 +165,7 @@ def _parse_tag_at(tokens: list[HTMLToken], index: int):
         is_end=tokens[index].type == HTMLTokenType.END_TAG_OPEN,
         is_self_closing=tokens[end_index].type == HTMLTokenType.SELF_CLOSING_TAG_END,
         attributes=attributes,
+        start_index=index,
         end_index=end_index,
     )
 
@@ -169,6 +179,35 @@ def _iter_tags(tokens: list[HTMLToken]):
             continue
         yield tag
         index = tag.end_index + 1
+
+
+def _html_token_positions(source: str, tokens: list[HTMLToken]):
+    positions = []
+    search_from = 0
+    for token in tokens:
+        position = source.find(token.value, search_from)
+        if position < 0:
+            position = search_from
+        positions.append(position)
+        search_from = position + len(token.value)
+    return positions
+
+
+def _attribute_value_position(tag: HTMLTag, tokens, positions, name):
+    index = tag.start_index + 1
+    while index < tag.end_index:
+        if (
+            tokens[index].type == HTMLTokenType.ATTRIBUTE_NAME
+            and tokens[index].value.lower() == name
+        ):
+            value_index = index + 2
+            if (
+                value_index < tag.end_index
+                and tokens[index + 1].type == HTMLTokenType.EQUALS
+            ):
+                return positions[value_index]
+        index += 1
+    return positions[tag.start_index]
 
 
 def _attribute_raw(tag: HTMLTag, name: str):
@@ -204,11 +243,47 @@ def _render_tag(tag: HTMLTag, attributes=None):
 
     rendered = tag.opening + tag.name
     if not tag.is_end:
+        attribute_counts = {}
+        for name, _, _ in attributes:
+            lowered_name = name.lower()
+            attribute_counts[lowered_name] = attribute_counts.get(lowered_name, 0) + 1
         for name, has_value, raw_value in attributes:
+            lowered_name = name.lower()
+            if (
+                tag.name.lower() == "input"
+                and lowered_name == "type"
+                and has_value
+                and attribute_counts[lowered_name] == 1
+                and _decode_attribute_value(raw_value).strip().lower() == "text"
+            ):
+                continue
+
             rendered += " " + name
             if has_value:
+                if lowered_name in _BOOLEAN_ATTRIBUTES:
+                    continue
+                if raw_value:
+                    raw_value = _unquote_attribute_value(
+                        raw_value,
+                        self_closing=tag.is_self_closing,
+                    )
                 rendered += "=" + (raw_value or '""')
     return rendered + tag.closing
+
+
+def _unquote_attribute_value(raw_value: str, self_closing=False):
+    if (
+        len(raw_value) < 2
+        or raw_value[0] not in ("'", '"')
+        or raw_value[-1] != raw_value[0]
+        or self_closing
+    ):
+        return raw_value
+
+    value = raw_value[1:-1]
+    if not value or any(char.isspace() or char in "\"'`=<>" for char in value):
+        return raw_value
+    return value
 
 
 def _tokens_match(left, right):
@@ -346,6 +421,7 @@ def _collect_identifier_maps(graph: DependencyGraph, html_tokens,
     shortener = IdentifierShortener(js_lexer, css_lexer)
     inline_css = []
     inline_js = []
+    html_token_positions = _html_token_positions(graph.root.content, html_tokens)
     for tag in _iter_tags(html_tokens):
         shortener.css_reserved.add(tag.name)
         for name, has_value, raw_value in tag.attributes:
@@ -362,13 +438,21 @@ def _collect_identifier_maps(graph: DependencyGraph, html_tokens,
             if name.lower() == "style":
                 inline_css.append(value)
             elif name.lower().startswith("on"):
-                inline_js.append((value, True))
+                position = _attribute_value_position(
+                    tag, html_tokens, html_token_positions, name.lower()
+                )
+                line_offset = graph.root.content.count("\n", 0, position)
+                inline_js.append((value, True, graph.html_path, line_offset))
             elif (
                 name.lower() in ("href", "xlink:href")
                 and value.lstrip().lower().startswith("javascript:")
             ):
                 javascript_url = value.lstrip()[len("javascript:"):]
-                inline_js.append((javascript_url, True))
+                position = _attribute_value_position(
+                    tag, html_tokens, html_token_positions, name.lower()
+                )
+                line_offset = graph.root.content.count("\n", 0, position)
+                inline_js.append((javascript_url, True, graph.html_path, line_offset))
 
     raw_mode = None
     raw_tag = None
@@ -402,14 +486,23 @@ def _collect_identifier_maps(graph: DependencyGraph, html_tokens,
             if raw_mode == "css":
                 inline_css.append(token.value)
             elif raw_mode == "js":
-                inline_js.append((token.value, raw_js_global))
+                position = html_token_positions[index]
+                line_offset = graph.root.content.count("\n", 0, position)
+                inline_js.append(
+                    (token.value, raw_js_global, graph.html_path, line_offset)
+                )
         index += 1
 
     _discover_css_dependencies(graph, css_lexer, inline_css)
     for source in inline_css:
         shortener.collect_css(source)
-    for source, global_script in inline_js:
-        shortener.collect_js(source, global_script=global_script)
+    for source, global_script, source_path, line_offset in inline_js:
+        shortener.collect_js(
+            source,
+            global_script=global_script,
+            source_path=source_path,
+            line_offset=line_offset,
+        )
     for tag in _iter_tags(html_tokens):
         if tag.name != "script" or tag.is_end:
             continue
@@ -419,6 +512,7 @@ def _collect_identifier_maps(graph: DependencyGraph, html_tokens,
             shortener.collect_js(
                 node.content,
                 global_script=_attribute_value(tag, "type").strip().lower() != "module",
+                source_path=node.path,
             )
     for node in graph.nodes.values():
         if node.kind == "css":
