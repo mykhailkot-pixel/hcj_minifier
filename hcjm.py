@@ -58,6 +58,7 @@ class DependencyGraph:
         self.nodes = {}
         self.edges = []
         self.html_dependencies = {}
+        self.bundled_sizes = {}
         self.root = self._read_node(self.html_path, "html")
         self._discover_html_dependencies()
 
@@ -704,6 +705,10 @@ def _render_html(graph: DependencyGraph, output_path: Path,
                         output_path,
                         shortener,
                     )
+                    graph.bundled_sizes[dependency.path] = (
+                        graph.bundled_sizes.get(dependency.path, 0)
+                        + len(css.encode("utf-8"))
+                    )
                     style_attributes = [
                         attribute for attribute in tag.attributes
                         if attribute[0].lower() not in {
@@ -722,6 +727,10 @@ def _render_html(graph: DependencyGraph, output_path: Path,
                         js_lexer,
                         shortener,
                         global_script=_attribute_value(tag, "type").strip().lower() != "module",
+                    )
+                    graph.bundled_sizes[dependency.path] = (
+                        graph.bundled_sizes.get(dependency.path, 0)
+                        + len(script.encode("utf-8"))
                     )
                     script_attributes = [
                         attribute for attribute in tag.attributes
@@ -873,6 +882,59 @@ def build_bundle(html_path: Path, output_path: Path):
     return bundled, graph
 
 
+def _format_percent(value):
+    return f"{value:.1f}".rstrip("0").rstrip(".")
+
+
+def _print_size_report(html_path: Path, output_path: Path, graph: DependencyGraph):
+    source_paths = [html_path]
+    source_paths.extend(
+        edge.target
+        for edge in graph.edges
+        if edge.source == html_path and edge.target not in source_paths
+    )
+    original_sizes = {path: path.stat().st_size for path in source_paths}
+    bundled_size = output_path.stat().st_size
+    bundled_sizes = {
+        path: graph.bundled_sizes.get(path, 0)
+        for path in source_paths
+        if path != html_path
+    }
+    bundled_sizes[html_path] = bundled_size - sum(bundled_sizes.values())
+
+    for path in source_paths:
+        original_size = original_sizes[path]
+        minified_size = bundled_sizes[path]
+        reduction_share = (
+            minified_size / original_size * 100 if original_size else 0
+        )
+        if path == html_path:
+            label = path.name
+        else:
+            label = Path(os.path.relpath(path, html_path.parent)).as_posix()
+        print(
+            f"{label} | {original_size} B - {minified_size} B | "
+            f"100% - {_format_percent(reduction_share)}%"
+        )
+
+    original_total = sum(original_sizes.values())
+    print(f"full size | {original_total} B - {bundled_size} B")
+    print("SUMMARY:")
+    for path in source_paths:
+        original_share = (
+            original_sizes[path] / original_total * 100 if original_total else 0
+        )
+        bundled_share = bundled_sizes[path] / bundled_size * 100 if bundled_size else 0
+        if path == html_path:
+            label = path.name
+        else:
+            label = Path(os.path.relpath(path, html_path.parent)).as_posix()
+        print(
+            f"{label} | {_format_percent(original_share)}% - "
+            f"{_format_percent(bundled_share)}%"
+        )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description=(
@@ -907,6 +969,7 @@ def main(argv=None):
 
     print(f"Saved minimized HTML to {output_path}")
     print(f"Bundled {len(graph.edges)} local dependency edge(s)")
+    _print_size_report(html_path, output_path, graph)
     return 0
 
 

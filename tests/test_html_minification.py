@@ -1,8 +1,10 @@
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from hcjm import HTMLTag, build_bundle
+from hcjm import HTMLTag, _format_percent, build_bundle, main
 from src.html_minifier import (
     decode_attribute_value,
     minify_doctype,
@@ -13,6 +15,73 @@ from src.html_minifier import (
 
 
 class HtmlMinificationTests(unittest.TestCase):
+    def test_cli_reports_source_sizes_and_bundle_shares(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "index.html"
+            stylesheet = root / "style.css"
+            script = root / "main.js"
+            output_path = root / "out.html"
+            source.write_text(
+                '<link rel="stylesheet" href="style.css">'
+                '<script src="main.js"></script>',
+                encoding="utf-8",
+            )
+            stylesheet.write_text("a { color: red; }", encoding="utf-8")
+            script.write_text("console.log(1);", encoding="utf-8")
+
+            report = StringIO()
+            with redirect_stdout(report):
+                result = main([str(source), str(output_path)])
+
+            source_total = sum(
+                path.stat().st_size for path in (source, stylesheet, script)
+            )
+            bundle_size = output_path.stat().st_size
+            stylesheet_output_size = len("a{color:red}".encode("utf-8"))
+            script_output_size = len("console.log(1);".encode("utf-8"))
+            html_output_size = (
+                bundle_size - stylesheet_output_size - script_output_size
+            )
+            output = report.getvalue()
+
+            self.assertEqual(result, 0)
+            self.assertIn(
+                f"style.css | {stylesheet.stat().st_size} B - "
+                f"{stylesheet_output_size} B | 100% - "
+                f"{_format_percent(stylesheet_output_size / stylesheet.stat().st_size * 100)}%",
+                output,
+            )
+            self.assertIn(
+                f"main.js | {script.stat().st_size} B - "
+                f"{script_output_size} B | 100% - "
+                f"{_format_percent(script_output_size / script.stat().st_size * 100)}%",
+                output,
+            )
+            self.assertIn(
+                f"index.html | {source.stat().st_size} B - "
+                f"{html_output_size} B | 100% - "
+                f"{_format_percent(html_output_size / source.stat().st_size * 100)}%",
+                output,
+            )
+            self.assertIn(f"full size | {source_total} B - {bundle_size} B", output)
+            self.assertIn("SUMMARY:\n", output)
+            self.assertIn(
+                f"style.css | {_format_percent(stylesheet.stat().st_size / source_total * 100)}% - "
+                f"{_format_percent(stylesheet_output_size / bundle_size * 100)}%",
+                output,
+            )
+            self.assertIn(
+                f"main.js | {_format_percent(script.stat().st_size / source_total * 100)}% - "
+                f"{_format_percent(script_output_size / bundle_size * 100)}%",
+                output,
+            )
+            self.assertIn(
+                f"index.html | {_format_percent(source.stat().st_size / source_total * 100)}% - "
+                f"{_format_percent(html_output_size / bundle_size * 100)}%",
+                output,
+            )
+
     def test_removes_quotes_only_when_unquoted_values_are_valid(self):
         tag = HTMLTag(
             "div",
