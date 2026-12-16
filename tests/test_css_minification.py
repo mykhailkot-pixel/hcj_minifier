@@ -36,6 +36,15 @@ class CssMinificationTests(unittest.TestCase):
             "a{color:#0006;background:rgba(0,0,0,.5)}",
         )
 
+    def test_removes_default_animation_and_transition_timing_functions(self):
+        self.assertEqual(
+            self.minify(
+                "a{animation:appear .2s ease;transition:opacity .2s ease,"
+                "transform .2s ease}"
+            ),
+            "a{animation:appear .2s;transition:opacity .2s,transform .2s}",
+        )
+
     def test_collapses_safe_quad_shorthands(self):
         self.assertEqual(
             self.minify(

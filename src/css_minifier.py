@@ -577,6 +577,45 @@ def _minify_single_token(token: CssToken, property_name):
     return value
 
 
+def _remove_default_timing_function(source, tokens, declaration):
+    if declaration["property"] not in {"animation", "transition"}:
+        return []
+
+    indices = declaration["value_indices"]
+    segments = []
+    start = 0
+    depth = 0
+    for offset, index in enumerate(indices):
+        token_type = tokens[index].type
+        if token_type in (CssTokenType.FUNCTION, CssTokenType.OPEN_PAREN):
+            depth += 1
+        elif token_type == CssTokenType.CLOSE_PAREN:
+            depth = max(0, depth - 1)
+        elif token_type == CssTokenType.COMMA and depth == 0:
+            segments.append(indices[start:offset])
+            start = offset + 1
+    segments.append(indices[start:])
+
+    edits = []
+    for segment in segments:
+        ease_indices = [
+            offset for offset, index in enumerate(segment)
+            if tokens[index].type == CssTokenType.IDENT
+            and tokens[index].value.lower() == "ease"
+        ]
+        if len(ease_indices) != 1 or len(segment) <= 1:
+            continue
+        offset = ease_indices[0]
+        token = tokens[segment[offset]]
+        if offset + 1 < len(segment):
+            end = tokens[segment[offset + 1]].start
+            edits.append((token.start, end, ""))
+        elif offset:
+            start = tokens[segment[offset - 1]].end
+            edits.append((start, token.end, ""))
+    return edits
+
+
 def _optimize_css(source, lexer):
     tokens = lexer.tokenize(source)
     if not tokens:
@@ -615,6 +654,9 @@ def _optimize_css(source, lexer):
 
     for declaration in declarations:
         if id(declaration) not in removed:
+            edits.extend(
+                _remove_default_timing_function(source, tokens, declaration)
+            )
             edits.extend(_shorten_declaration_value(source, tokens, declaration))
 
     for block in blocks:

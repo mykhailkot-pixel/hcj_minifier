@@ -1,6 +1,6 @@
 import argparse
 from dataclasses import dataclass
-from html import escape, unescape
+from html import escape
 import os
 from pathlib import Path
 import re
@@ -10,16 +10,19 @@ from urllib.parse import quote, unquote, urlsplit, urlunsplit
 from src.css_lexer import CssLexer, CssToken, CssTokenType
 from src.css_minifier import minify_css_values
 from src.html_lexer import HTMLLexer, HTMLToken, HTMLTokenType
+from src.html_minifier import (
+    decode_attribute_value as _decode_attribute_value,
+    may_preserve_text_whitespace,
+    minify_attributes,
+    minify_doctype,
+    minify_text_node,
+    preserve_text_for_tag,
+    remove_space_before_doctype,
+    render_tag as _render_tag,
+    should_preserve_comment,
+)
 from src.identifier_mangler import IdentifierShortener
 from src.js_lexer import JsLexer, JsToken, JsTokenType
-
-
-_BOOLEAN_ATTRIBUTES = frozenset({
-    "allowfullscreen", "async", "autofocus", "autoplay", "checked", "controls",
-    "default", "defer", "disabled", "formnovalidate", "hidden", "inert", "ismap",
-    "itemscope", "loop", "multiple", "muted", "nomodule", "novalidate", "open",
-    "playsinline", "readonly", "required", "reversed", "selected",
-})
 
 
 @dataclass
@@ -222,12 +225,6 @@ def _attribute_value(tag: HTMLTag, name: str):
     return _decode_attribute_value(_attribute_raw(tag, name))
 
 
-def _decode_attribute_value(value: str):
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-        value = value[1:-1]
-    return unescape(value)
-
-
 def _is_javascript_type(value: str):
     script_type = value.strip().lower().split(";", 1)[0]
     return not script_type or script_type == "module" or script_type in {
@@ -236,55 +233,6 @@ def _is_javascript_type(value: str):
         "text/ecmascript",
         "text/javascript",
     }
-
-
-def _render_tag(tag: HTMLTag, attributes=None):
-    if attributes is None:
-        attributes = tag.attributes
-
-    rendered = tag.opening + tag.name
-    if not tag.is_end:
-        attribute_counts = {}
-        for name, _, _ in attributes:
-            lowered_name = name.lower()
-            attribute_counts[lowered_name] = attribute_counts.get(lowered_name, 0) + 1
-        for name, has_value, raw_value in attributes:
-            lowered_name = name.lower()
-            if (
-                tag.name.lower() == "input"
-                and lowered_name == "type"
-                and has_value
-                and attribute_counts[lowered_name] == 1
-                and _decode_attribute_value(raw_value).strip().lower() == "text"
-            ):
-                continue
-
-            rendered += " " + name
-            if has_value:
-                if lowered_name in _BOOLEAN_ATTRIBUTES:
-                    continue
-                if raw_value:
-                    raw_value = _unquote_attribute_value(
-                        raw_value,
-                        self_closing=tag.is_self_closing,
-                    )
-                rendered += "=" + (raw_value or '""')
-    return rendered + tag.closing
-
-
-def _unquote_attribute_value(raw_value: str, self_closing=False):
-    if (
-        len(raw_value) < 2
-        or raw_value[0] not in ("'", '"')
-        or raw_value[-1] != raw_value[0]
-        or self_closing
-    ):
-        return raw_value
-
-    value = raw_value[1:-1]
-    if not value or any(char.isspace() or char in "\"'`=<>" for char in value):
-        return raw_value
-    return value
 
 
 def _tokens_match(left, right):
@@ -433,7 +381,7 @@ def _collect_identifier_maps(graph: DependencyGraph, html_tokens,
     html_token_positions = _html_token_positions(graph.root.content, html_tokens)
     for tag in _iter_tags(html_tokens):
         shortener.css_reserved.add(tag.name)
-        for name, has_value, raw_value in tag.attributes:
+        for name, has_value, raw_value in minify_attributes(tag.name, tag.attributes):
             shortener.css_reserved.add(name)
             if not has_value:
                 continue
@@ -671,13 +619,45 @@ def _render_html(graph: DependencyGraph, output_path: Path,
     raw_tag = None
     raw_script_type = ""
     skip_external_script = False
+    preserve_text_stack = []
+    can_omit_document_end_tags = (
+        any(tag.name == "html" and not tag.is_end for tag in _iter_tags(tokens))
+        and any(tag.name == "body" and not tag.is_end for tag in _iter_tags(tokens))
+    )
+    has_external_stylesheet = any(
+        tag.name == "link"
+        and not tag.is_end
+        and "stylesheet" in _attribute_value(tag, "rel").lower().split()
+        and _attribute_value(tag, "href")
+        and (tag.name, _attribute_value(tag, "href")) not in graph.html_dependencies
+        for tag in _iter_tags(tokens)
+    )
+    preserve_text_document = may_preserve_text_whitespace(
+        [
+            graph.root.content,
+            *(
+                node.content
+                for node in graph.nodes.values()
+                if node.kind == "css"
+            ),
+            *(
+                node.content
+                for node in graph.nodes.values()
+                if node.kind == "js"
+            ),
+        ]
+    ) or has_external_stylesheet
     index = 0
 
     while index < len(tokens):
         token = tokens[index]
         if token.type == HTMLTokenType.COMMENT:
-            if token.value.lower().startswith("<!--[if"):
+            if should_preserve_comment(token.value):
                 output.append(token.value)
+            index += 1
+            continue
+        if token.type == HTMLTokenType.DOCTYPE:
+            output.append(minify_doctype(token.value))
             index += 1
             continue
 
@@ -693,11 +673,21 @@ def _render_html(graph: DependencyGraph, output_path: Path,
             if skip_external_script:
                 if tag.is_end and tag.name == "script":
                     skip_external_script = False
+                    raw_tag = None
+                    raw_script_type = ""
                 index = end_index + 1
                 continue
 
             if tag.is_end:
-                output.append(_render_tag(tag))
+                for stack_index in range(len(preserve_text_stack) - 1, -1, -1):
+                    if preserve_text_stack[stack_index] == tag.name:
+                        del preserve_text_stack[stack_index:]
+                        break
+                if not (
+                    can_omit_document_end_tags
+                    and tag.name in {"body", "html"}
+                ):
+                    output.append(_render_tag(tag))
                 if tag.name == raw_tag:
                     raw_tag = None
                     raw_script_type = ""
@@ -744,7 +734,9 @@ def _render_html(graph: DependencyGraph, output_path: Path,
                     skip_external_script = True
                 else:
                     attributes = []
-                    for name, has_value, raw_value in tag.attributes:
+                    for name, has_value, raw_value in minify_attributes(
+                        tag.name, tag.attributes
+                    ):
                         if has_value and name.lower() in ("id", "class"):
                             value = _decode_attribute_value(raw_value)
                             value = shortener.mangle_html_value(value, name)
@@ -802,9 +794,19 @@ def _render_html(graph: DependencyGraph, output_path: Path,
                             raw_value = '"' + escape(value, quote=True) + '"'
                         attributes.append((name, has_value, raw_value))
                     output.append(_render_tag(tag, attributes))
-                    if not tag.is_self_closing and tag.name in ("script", "style"):
+                    if (
+                        not skip_external_script
+                        and not tag.is_self_closing
+                        and tag.name in ("script", "style")
+                    ):
                         raw_tag = tag.name
                         raw_script_type = _attribute_value(tag, "type")
+                    if (
+                        not skip_external_script
+                        and not tag.is_self_closing
+                        and preserve_text_for_tag(tag)
+                    ):
+                        preserve_text_stack.append(tag.name)
 
             index = end_index + 1
             continue
@@ -836,10 +838,15 @@ def _render_html(graph: DependencyGraph, output_path: Path,
                 )
             )
         else:
-            output.append(token.value)
+            output.append(
+                minify_text_node(
+                    token.value,
+                    preserve=preserve_text_document or bool(preserve_text_stack),
+                )
+            )
         index += 1
 
-    return "".join(output)
+    return remove_space_before_doctype("".join(output))
 
 
 def build_bundle(html_path: Path, output_path: Path):

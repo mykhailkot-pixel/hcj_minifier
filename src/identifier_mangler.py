@@ -28,6 +28,46 @@ def _significant(tokens):
     ]
 
 
+def _template_expressions(value):
+    expressions = []
+    index = 1
+    while index < len(value) - 1:
+        if value[index] == "\\":
+            index += 2
+            continue
+        if not value.startswith("${", index):
+            index += 1
+            continue
+
+        start = index + 2
+        cursor = start
+        depth = 0
+        while cursor < len(value) - 1:
+            char = value[cursor]
+            if char in ("'", '"', "`") or value.startswith(("//", "/*"), cursor):
+                return None
+            if char == "\\":
+                cursor += 2
+                continue
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                if depth == 0:
+                    expressions.append(value[start:cursor])
+                    index = cursor + 1
+                    break
+                depth -= 1
+            cursor += 1
+        else:
+            return None
+    return expressions
+
+
+def _template_reference_text(value):
+    expressions = _template_expressions(value)
+    return [value] if expressions is None else expressions
+
+
 def _matching_close(tokens, start):
     pairs = {"(": ")", "[": "]", "{": "}"}
     opening = tokens[start].value
@@ -358,14 +398,15 @@ def _javascript_binding_info(tokens, global_names=(), global_blocked=()):
     for token in tokens:
         if token.type != JsTokenType.TEMPLATE:
             continue
-        for name in all_names | set(global_names):
-            if re.search(
-                r"(?<![A-Za-z0-9_$])"
-                + re.escape(name)
-                + r"(?![A-Za-z0-9_$])",
-                token.value,
-            ):
-                blocked.add(name)
+        for expression in _template_reference_text(token.value):
+            for name in all_names | set(global_names):
+                if re.search(
+                    r"(?<![A-Za-z0-9_$])"
+                    + re.escape(name)
+                    + r"(?![A-Za-z0-9_$])",
+                    expression,
+                ):
+                    blocked.add(name)
     blocked.update(global_blocked)
     rename_indices = set()
     for index, token in enumerate(tokens):
@@ -741,11 +782,14 @@ class IdentifierShortener:
                     continue
                 self.js_blocked_names.update(
                     name for name in global_names
-                    if re.search(
-                        r"(?<![A-Za-z0-9_$])"
-                        + re.escape(name)
-                        + r"(?![A-Za-z0-9_$])",
-                        token.value,
+                    if any(
+                        re.search(
+                            r"(?<![A-Za-z0-9_$])"
+                            + re.escape(name)
+                            + r"(?![A-Za-z0-9_$])",
+                            expression,
+                        )
+                        for expression in _template_reference_text(token.value)
                     )
                 )
 
@@ -810,6 +854,135 @@ class IdentifierShortener:
         for length in count(1):
             for symbols in product(_ALPHABET, repeat=length):
                 yield "".join(symbols)
+
+    def _object_property_edits(self, tokens):
+        if len(self.js_sources) != 1:
+            return []
+
+        _, _, _, _, binding_indices = _javascript_binding_info(tokens)
+        used_names = set(self.js_reserved) | set(self.js_lexer.keywords)
+        available = self._short_names()
+        edits = []
+
+        for declaration_index, declaration in enumerate(tokens):
+            if (
+                declaration.type != JsTokenType.KEYWORD
+                or declaration.value not in {"const", "let", "var"}
+                or declaration_index + 3 >= len(tokens)
+                or tokens[declaration_index + 1].type != JsTokenType.IDENTIFIER
+                or tokens[declaration_index + 2].value != "="
+                or tokens[declaration_index + 3].value != "{"
+                or binding_indices.get(declaration_index + 1)
+                != tokens[declaration_index + 1].value
+                or (
+                    declaration_index
+                    and tokens[declaration_index - 1].value == "export"
+                )
+            ):
+                continue
+
+            name = tokens[declaration_index + 1].value
+            if sum(bound_name == name for bound_name in binding_indices.values()) != 1:
+                continue
+            if any(
+                token.type == JsTokenType.TEMPLATE
+                and re.search(
+                    r"(?<![A-Za-z0-9_$])" + re.escape(name) + r"(?![A-Za-z0-9_$])",
+                    token.value,
+                )
+                for token in tokens
+            ):
+                continue
+
+            opening = declaration_index + 3
+            closing = _matching_close(tokens, opening)
+            if closing is None:
+                continue
+
+            segments = []
+            segment_start = opening + 1
+            depth = 0
+            for index in range(segment_start, closing):
+                value = tokens[index].value
+                if value in ("(", "[", "{"):
+                    depth += 1
+                elif value in (")", "]", "}"):
+                    depth -= 1
+                elif value == "," and depth == 0:
+                    segments.append((segment_start, index))
+                    segment_start = index + 1
+            segments.append((segment_start, closing))
+
+            property_indices = {}
+            valid_object = True
+            for start, end in segments:
+                if start == end:
+                    continue
+                if (
+                    end - start < 3
+                    or tokens[start].type != JsTokenType.IDENTIFIER
+                    or tokens[start + 1].value != ":"
+                    or tokens[start].value == "__proto__"
+                ):
+                    valid_object = False
+                    break
+                property_indices.setdefault(tokens[start].value, []).append(start)
+            if not valid_object or not property_indices:
+                continue
+
+            member_indices = {property_name: [] for property_name in property_indices}
+            valid_references = True
+            for index, token in enumerate(tokens):
+                if (
+                    token.type != JsTokenType.IDENTIFIER
+                    or token.value != name
+                    or index == declaration_index + 1
+                ):
+                    continue
+                if _is_js_shorthand(tokens, index):
+                    valid_references = False
+                    break
+                if _is_js_property_or_key(tokens, index):
+                    continue
+                if (
+                    index + 2 < len(tokens)
+                    and tokens[index + 1].value in (".", "?.")
+                    and tokens[index + 2].type == JsTokenType.IDENTIFIER
+                ):
+                    property_name = tokens[index + 2].value
+                    if property_name in member_indices:
+                        member_indices[property_name].append(index + 2)
+                    continue
+                valid_references = False
+                break
+            if not valid_references:
+                continue
+
+            property_aliases = {}
+            for property_name in property_indices:
+                if len(property_name) <= 1:
+                    continue
+                alias = next(available)
+                while alias in used_names:
+                    alias = next(available)
+                used_names.add(alias)
+                property_aliases[property_name] = alias
+
+            for property_name, alias in property_aliases.items():
+                for index in property_indices[property_name]:
+                    edits.append((
+                        tokens[index].start,
+                        tokens[index].end,
+                        alias,
+                    ))
+                for index in member_indices[property_name]:
+                    edits.append((
+                        tokens[index].start,
+                        tokens[index].end,
+                        alias,
+                    ))
+
+        return edits
 
     def _inline_constants(self, source, source_identity=None):
         if source_identity is None:
@@ -1069,6 +1242,7 @@ class IdentifierShortener:
                     (token.start, token.end, quote_char + updated + quote_char)
                 )
 
+        replacements.extend(self._object_property_edits(tokens))
         for start, end, replacement in sorted(replacements, reverse=True):
             source = source[:start] + replacement + source[end:]
         return self._inline_constants(source, source_identity=source_identity)

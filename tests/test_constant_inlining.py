@@ -69,6 +69,39 @@ class ConstantInliningTests(unittest.TestCase):
         result = self.shorten("const shared=20;", ("console.log(shared);",))
         self.assertIn("const ", result)
 
+    def test_does_not_block_bindings_mentioned_only_in_template_text(self):
+        source = "let tasks=[];const size=tasks.length;console.log(`${size} tasks`);"
+        shortener = IdentifierShortener(JsLexer(), CssLexer())
+        shortener.collect_js(source)
+        shortener.build()
+
+        self.assertIn("tasks", shortener.js_map)
+        result = shortener.mangle_js(source)
+        self.assertNotIn("tasks.length", result)
+        self.assertIn(" tasks`", result)
+
+    def test_mangles_properties_of_closed_object_literals(self):
+        properties = (
+            "input", "priority", "add", "list",
+            "count", "progress", "clear", "filters",
+        )
+        literal = ",".join(f"{name}:1" for name in properties)
+        accesses = ",".join(f"elements.{name}" for name in properties)
+        source = f"const elements={{{literal}}};console.log({accesses});"
+        result = self.shorten(source)
+
+        for name in properties:
+            with self.subTest(property=name):
+                self.assertNotIn(f"{name}:", result)
+                self.assertNotIn(f".{name}", result)
+
+    def test_keeps_object_properties_when_access_is_computed(self):
+        source = "const elements={input:1};console.log(elements[key]);"
+        result = self.shorten(source)
+
+        self.assertIn("input:", result)
+        self.assertIn("[key]", result)
+
     def test_minifies_javascript_url_references_consistently(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
