@@ -1,10 +1,12 @@
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from hcjm import HTMLTag, _format_percent, build_bundle, main
+from hcjm import HTMLTag, build_bundle, main
 from src.html_minifier import (
     decode_attribute_value,
     minify_doctype,
@@ -14,8 +16,13 @@ from src.html_minifier import (
 )
 
 
+class TtyStringIO(StringIO):
+    def isatty(self):
+        return True
+
+
 class HtmlMinificationTests(unittest.TestCase):
-    def test_cli_reports_source_sizes_and_bundle_shares(self):
+    def test_cli_displays_compact_colored_size_report(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "index.html"
@@ -40,47 +47,47 @@ class HtmlMinificationTests(unittest.TestCase):
             bundle_size = output_path.stat().st_size
             stylesheet_output_size = len("a{color:red}".encode("utf-8"))
             script_output_size = len("console.log(1);".encode("utf-8"))
-            html_output_size = (
-                bundle_size - stylesheet_output_size - script_output_size
-            )
             output = report.getvalue()
 
             self.assertEqual(result, 0)
+            self.assertIn("CSS", output)
+            self.assertIn("style.css", output)
+            self.assertIn("JavaScript", output)
+            self.assertIn("main.js", output)
+            self.assertIn("HTML", output)
+            self.assertIn("index.html", output)
             self.assertIn(
-                f"style.css | {stylesheet.stat().st_size} B - "
-                f"{stylesheet_output_size} B | 100% - "
-                f"{_format_percent(stylesheet_output_size / stylesheet.stat().st_size * 100)}%",
+                f"{stylesheet.stat().st_size:,} B → {stylesheet_output_size:,} B · "
+                f"saved {stylesheet.stat().st_size - stylesheet_output_size:,} B",
                 output,
             )
             self.assertIn(
-                f"main.js | {script.stat().st_size} B - "
-                f"{script_output_size} B | 100% - "
-                f"{_format_percent(script_output_size / script.stat().st_size * 100)}%",
+                f"{script.stat().st_size:,} B → {script_output_size:,} B · "
+                f"saved {script.stat().st_size - script_output_size:,} B",
                 output,
             )
             self.assertIn(
-                f"index.html | {source.stat().st_size} B - "
-                f"{html_output_size} B | 100% - "
-                f"{_format_percent(html_output_size / source.stat().st_size * 100)}%",
+                f"{source_total:,} B → {bundle_size:,} B · "
+                f"saved {source_total - bundle_size:,} B",
                 output,
             )
-            self.assertIn(f"full size | {source_total} B - {bundle_size} B", output)
-            self.assertIn("SUMMARY:\n", output)
-            self.assertIn(
-                f"style.css | {_format_percent(stylesheet.stat().st_size / source_total * 100)}% - "
-                f"{_format_percent(stylesheet_output_size / bundle_size * 100)}%",
-                output,
-            )
-            self.assertIn(
-                f"main.js | {_format_percent(script.stat().st_size / source_total * 100)}% - "
-                f"{_format_percent(script_output_size / bundle_size * 100)}%",
-                output,
-            )
-            self.assertIn(
-                f"index.html | {_format_percent(source.stat().st_size / source_total * 100)}% - "
-                f"{_format_percent(html_output_size / bundle_size * 100)}%",
-                output,
-            )
+            self.assertIn("share", output)
+            self.assertIn("OVERALL", output)
+            self.assertIn("█", output)
+            self.assertIn("░", output)
+            self.assertNotIn("\033[", output)
+            self.assertLessEqual(len(output.splitlines()), 20)
+
+            terminal_output = TtyStringIO()
+            with patch.dict(os.environ):
+                os.environ.pop("NO_COLOR", None)
+                with redirect_stdout(terminal_output):
+                    self.assertEqual(main([str(source), str(output_path)]), 0)
+            colored_output = terminal_output.getvalue()
+            for color in ("32", "34", "36", "90"):
+                self.assertIn(f"\033[{color}m", colored_output)
+            self.assertNotIn("\033[31m", colored_output)
+            self.assertNotIn("\033[33m", colored_output)
 
     def test_removes_quotes_only_when_unquoted_values_are_valid(self):
         tag = HTMLTag(

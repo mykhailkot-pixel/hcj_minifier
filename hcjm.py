@@ -886,7 +886,49 @@ def _format_percent(value):
     return f"{value:.1f}".rstrip("0").rstrip(".")
 
 
-def _print_size_report(html_path: Path, output_path: Path, graph: DependencyGraph):
+_CLI_COLORS = {
+    "green": "\033[32m",
+    "cyan": "\033[36m",
+    "blue": "\033[34m",
+    "gray": "\033[90m",
+}
+_RESET_COLOR = "\033[0m"
+_PROGRESS_WIDTH = 20
+
+
+def _colorize(value, color, enabled):
+    if not enabled:
+        return value
+    return f"{_CLI_COLORS[color]}{value}{_RESET_COLOR}"
+
+
+def _format_bytes(value):
+    return f"{value:,} B"
+
+
+def _enable_unicode_stdout():
+    encoding = getattr(sys.stdout, "encoding", None)
+    if not encoding:
+        return
+    try:
+        "·→█░".encode(encoding)
+    except (LookupError, UnicodeEncodeError):
+        reconfigure = getattr(sys.stdout, "reconfigure", None)
+        if reconfigure:
+            reconfigure(encoding="utf-8")
+
+
+def _print_size_report(
+    html_path: Path,
+    output_path: Path,
+    graph: DependencyGraph,
+    dependency_count: int,
+):
+    _enable_unicode_stdout()
+    color_enabled = (
+        sys.stdout.isatty()
+        and "NO_COLOR" not in os.environ
+    )
     source_paths = [html_path]
     source_paths.extend(
         edge.target
@@ -902,37 +944,114 @@ def _print_size_report(html_path: Path, output_path: Path, graph: DependencyGrap
     }
     bundled_sizes[html_path] = bundled_size - sum(bundled_sizes.values())
 
-    for path in source_paths:
-        original_size = original_sizes[path]
-        minified_size = bundled_sizes[path]
-        reduction_share = (
-            minified_size / original_size * 100 if original_size else 0
-        )
-        if path == html_path:
-            label = path.name
-        else:
-            label = Path(os.path.relpath(path, html_path.parent)).as_posix()
-        print(
-            f"{label} | {original_size} B - {minified_size} B | "
-            f"100% - {_format_percent(reduction_share)}%"
-        )
-
     original_total = sum(original_sizes.values())
-    print(f"full size | {original_total} B - {bundled_size} B")
-    print("SUMMARY:")
-    for path in source_paths:
-        original_share = (
-            original_sizes[path] / original_total * 100 if original_total else 0
-        )
-        bundled_share = bundled_sizes[path] / bundled_size * 100 if bundled_size else 0
-        if path == html_path:
-            label = path.name
-        else:
-            label = Path(os.path.relpath(path, html_path.parent)).as_posix()
-        print(
-            f"{label} | {_format_percent(original_share)}% - "
-            f"{_format_percent(bundled_share)}%"
-        )
+    source_kinds = {
+        html_path: "HTML",
+        **{
+            path: graph.nodes[path].kind.upper()
+            for path in source_paths
+            if path != html_path
+        },
+    }
+
+    print(_colorize("  HCJ MINIMIZER  ·  BUNDLE COMPLETE", "cyan", color_enabled))
+    print(_colorize(f"  Output  {_colorize(str(output_path), 'blue', color_enabled)}", "gray", color_enabled))
+    print(_colorize(f"  {dependency_count} local dependencies bundled", "green", color_enabled))
+    print()
+    print(_colorize("  FILES  ·  original → minimized · saved · reduction", "cyan", color_enabled))
+
+    for kind in ("HTML", "CSS", "JS"):
+        kind_paths = [
+            path for path in source_paths
+            if source_kinds[path] == kind
+        ]
+        if not kind_paths:
+            empty_label = "JavaScript" if kind == "JS" else kind
+            print(_colorize(f"  {empty_label:<10} (no local files)", "gray", color_enabled))
+            continue
+
+        for path in kind_paths:
+            original_size = original_sizes[path]
+            minified_size = bundled_sizes[path]
+            saved_size = original_size - minified_size
+            reduction = saved_size / original_size * 100 if original_size else 0
+            original_share = (
+                original_size / original_total * 100 if original_total else 0
+            )
+            bundled_share = (
+                minified_size / bundled_size * 100 if bundled_size else 0
+            )
+            label = (
+                path.name
+                if path == html_path
+                else Path(os.path.relpath(path, html_path.parent)).as_posix()
+            )
+            kind_label = "JavaScript" if kind == "JS" else kind
+            print(
+                f"  {_colorize(f'{kind_label:<10}', 'cyan', color_enabled)}  "
+                f"{_colorize(label, 'blue', color_enabled)}"
+            )
+            saved_label = (
+                f"saved {_format_bytes(saved_size)}"
+                if saved_size >= 0
+                else f"grew {_format_bytes(-saved_size)}"
+            )
+            size_line = (
+                f"  {'':10}{_format_bytes(original_size)} → "
+                f"{_format_bytes(minified_size)} · {saved_label} · "
+                f"{_format_percent(reduction)}% smaller"
+            )
+            print(_colorize(
+                size_line,
+                "green" if saved_size > 0 else "gray",
+                color_enabled,
+            ))
+            saved_fraction = (
+                max(0, min(1, saved_size / original_size))
+                if original_size else 0
+            )
+            filled = round(_PROGRESS_WIDTH * saved_fraction)
+            bar_color = "green" if saved_size > 0 else "gray"
+            bar = _colorize("█" * filled, bar_color, color_enabled)
+            bar += _colorize("░" * (_PROGRESS_WIDTH - filled), "gray", color_enabled)
+            print(
+                f"  {'':10}{bar}  "
+                f"{_colorize('share', 'gray', color_enabled)} "
+                f"{_format_percent(original_share)}% → "
+                f"{_format_percent(bundled_share)}%"
+            )
+
+    saved_total = original_total - bundled_size
+    overall_reduction = saved_total / original_total * 100 if original_total else 0
+    print()
+    print(_colorize("  OVERALL", "cyan", color_enabled))
+    overall_saved = (
+        f"saved {_format_bytes(saved_total)}"
+        if saved_total >= 0
+        else f"grew {_format_bytes(-saved_total)}"
+    )
+    overall_line = (
+        f"  {_format_bytes(original_total)} → {_format_bytes(bundled_size)} · "
+        f"{overall_saved} · {_format_percent(overall_reduction)}% smaller"
+    )
+    print(_colorize(
+        overall_line,
+        "green" if saved_total > 0 else "gray",
+        color_enabled,
+    ))
+    overall_fraction = (
+        max(0, min(1, saved_total / original_total))
+        if original_total else 0
+    )
+    overall_filled = round(_PROGRESS_WIDTH * overall_fraction)
+    overall_color = "green" if saved_total > 0 else "gray"
+    overall_bar = _colorize("█" * overall_filled, overall_color, color_enabled)
+    overall_bar += _colorize(
+        "░" * (_PROGRESS_WIDTH - overall_filled),
+        "gray",
+        color_enabled,
+    )
+    print(f"  {overall_bar}")
 
 
 def main(argv=None):
@@ -967,9 +1086,7 @@ def main(argv=None):
         print(f"hcjm: error: {error}", file=sys.stderr)
         return 1
 
-    print(f"Saved minimized HTML to {output_path}")
-    print(f"Bundled {len(graph.edges)} local dependency edge(s)")
-    _print_size_report(html_path, output_path, graph)
+    _print_size_report(html_path, output_path, graph, len(graph.edges))
     return 0
 
 
