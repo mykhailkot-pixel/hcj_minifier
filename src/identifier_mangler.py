@@ -736,7 +736,13 @@ class IdentifierShortener:
 
         if self._dynamic_selector and self.dom_counts:
             raise ValueError(
-                "Cannot safely shorten DOM selectors that are computed dynamically in JavaScript"
+                "Cannot safely shorten DOM identifiers because JavaScript computes a "
+                "selector or class name dynamically. The tool cannot determine which "
+                "HTML/CSS names to update, so shortening them could break DOM lookups "
+                "or generated classes.\n"
+                'Fix: use literal strings for DOM IDs and classes (for example, '
+                'document.getElementById("app") or element.classList.add("active")) '
+                "instead of variables or template-generated names."
             )
         if unsafe_dynamic and js_counts:
             raise ValueError("Cannot safely shorten JavaScript bindings used with eval or with")

@@ -1,8 +1,10 @@
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from hcjm import build_bundle
+from hcjm import build_bundle, main
 from src.css_lexer import CssLexer
 from src.identifier_mangler import IdentifierShortener
 from src.js_lexer import JsLexer
@@ -86,6 +88,28 @@ class ConstantInliningTests(unittest.TestCase):
         self.assertIn("const ", bundled)
         self.assertNotIn("shared", bundled)
         self.assertIn('href="javascript:alert(', bundled)
+
+    def test_dynamic_dom_selectors_report_how_to_fix_them(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            html = root / "index.html"
+            html.write_text(
+                '<div id="app"></div><script src="main.js"></script>',
+                encoding="utf-8",
+            )
+            (root / "main.js").write_text(
+                "const element=document.getElementById(id);",
+                encoding="utf-8",
+            )
+
+            error_output = StringIO()
+            with redirect_stderr(error_output):
+                result = main([str(html), str(root / "out.html")])
+
+        self.assertEqual(result, 1)
+        self.assertIn("computes a selector or class name dynamically", error_output.getvalue())
+        self.assertIn("Fix: use literal strings for DOM IDs and classes", error_output.getvalue())
+        self.assertIn('document.getElementById("app")', error_output.getvalue())
 
 
 if __name__ == "__main__":
