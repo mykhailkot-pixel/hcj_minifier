@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import sys
 
-from ..core.bundler import DependencyGraph, build_bundle
+from ..core.bundler import DependencyGraph, MissingDependency, build_bundle
 
 
 _CLI_COLORS = {
@@ -213,6 +213,16 @@ def print_size_report(
         )
 
 
+def warn_missing_dependencies(dependencies: list[MissingDependency]):
+    for dependency in dependencies:
+        print(
+            f"hcjm: warning: local {dependency.kind} dependency "
+            f"{dependency.reference!r} referenced by {dependency.source} "
+            f"was not found at {dependency.target}; original reference kept",
+            file=sys.stderr,
+        )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description=(
@@ -276,4 +286,5 @@ def main(argv=None):
         html_bundle_size=raw_bundle_size,
         dataurl=args.dataurl,
     )
+    warn_missing_dependencies(graph.missing_dependencies)
     return 0

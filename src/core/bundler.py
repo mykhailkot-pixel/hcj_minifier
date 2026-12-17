@@ -38,6 +38,14 @@ class DependencyEdge:
     kind: str
 
 
+@dataclass(frozen=True)
+class MissingDependency:
+    source: Path
+    target: Path
+    kind: str
+    reference: str
+
+
 @dataclass
 class HTMLTag:
     name: str
@@ -56,6 +64,7 @@ class DependencyGraph:
         self.html_lexer = html_lexer
         self.nodes = {}
         self.edges = []
+        self.missing_dependencies = []
         self.html_dependencies = {}
         self.bundled_sizes = {}
         self.root = self._read_node(self.html_path, "html")
@@ -85,9 +94,10 @@ class DependencyGraph:
         if path is None:
             return None
         if not path.is_file():
-            raise FileNotFoundError(
-                f"Local {kind} dependency {reference!r} referenced by {source} was not found"
-            )
+            missing = MissingDependency(source, path, kind, reference)
+            if missing not in self.missing_dependencies:
+                self.missing_dependencies.append(missing)
+            return None
 
         node = self._read_node(path, kind)
         edge = DependencyEdge(source, path, kind)
