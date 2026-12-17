@@ -30,6 +30,13 @@ def _format_bytes(value):
     return f"{value:,} B"
 
 
+def _progress_bar(saved_fraction, color_enabled, color="green"):
+    saved_segments = round(_PROGRESS_WIDTH * max(0, min(1, saved_fraction)))
+    retained_segments = _PROGRESS_WIDTH - saved_segments
+    bar = _colorize("█" * retained_segments, color, color_enabled)
+    return bar + _colorize("░" * saved_segments, "gray", color_enabled)
+
+
 def _enable_unicode_stdout():
     encoding = getattr(sys.stdout, "encoding", None)
     if not encoding:
@@ -136,10 +143,8 @@ def print_size_report(
                 max(0, min(1, saved_size / original_size))
                 if original_size else 0
             )
-            filled = round(_PROGRESS_WIDTH * saved_fraction)
             bar_color = "green" if saved_size > 0 else "gray"
-            bar = _colorize("█" * filled, bar_color, color_enabled)
-            bar += _colorize("░" * (_PROGRESS_WIDTH - filled), "gray", color_enabled)
+            bar = _progress_bar(saved_fraction, color_enabled, bar_color)
             print(
                 f"  {'':10}{bar}  "
                 f"{_colorize('share', 'gray', color_enabled)} "
@@ -165,14 +170,9 @@ def print_size_report(
         "green" if saved_total > 0 else "gray",
         color_enabled,
     ))
-    overall_fraction = (
-        max(0, min(1, saved_total / original_total))
-        if original_total else 0
-    )
-    overall_filled = round(_PROGRESS_WIDTH * overall_fraction)
+    overall_fraction = saved_total / original_total if original_total else 0
     overall_color = "green" if saved_total > 0 else "gray"
-    overall_bar = _colorize("█" * overall_filled, overall_color, color_enabled)
-    overall_bar += _colorize("░" * (_PROGRESS_WIDTH - overall_filled), "gray", color_enabled)
+    overall_bar = _progress_bar(overall_fraction, color_enabled, overall_color)
     print(f"  {overall_bar}")
 
 
