@@ -508,9 +508,53 @@ def _minify_external_script(
     )
 
 
+def _format_multiline_html(source, html_lexer, preserve_text_document=False):
+    tokens = html_lexer.tokenize(source)
+    positions = _html_token_positions(source, tokens)
+    replacements = []
+    raw_tag = None
+    preserve_text_stack = []
+    index = 0
+
+    while index < len(tokens):
+        token = tokens[index]
+        if token.type in (HTMLTokenType.TAG_OPEN, HTMLTokenType.END_TAG_OPEN):
+            tag = _parse_tag_at(tokens, index)
+            if tag is not None:
+                if tag.is_end:
+                    for stack_index in range(len(preserve_text_stack) - 1, -1, -1):
+                        if preserve_text_stack[stack_index] == tag.name:
+                            del preserve_text_stack[stack_index:]
+                            break
+                    if tag.name == raw_tag:
+                        raw_tag = None
+                elif not tag.is_self_closing:
+                    if tag.name in ("script", "style"):
+                        raw_tag = tag.name
+                    if preserve_text_for_tag(tag):
+                        preserve_text_stack.append(tag.name)
+                index = tag.end_index + 1
+                continue
+
+        if (
+            token.type == HTMLTokenType.TEXT
+            and token.value.isspace()
+            and raw_tag is None
+            and not preserve_text_stack
+            and not preserve_text_document
+        ):
+            start = positions[index]
+            replacements.append((start, start + len(token.value), "\n"))
+        index += 1
+
+    for start, end, replacement in reversed(replacements):
+        source = source[:start] + replacement + source[end:]
+    return source
+
+
 def _render_html(graph: DependencyGraph, output_path: Path,
                  html_lexer: HTMLLexer, css_lexer: CssLexer, js_lexer: JsLexer,
-                 shortener: IdentifierShortener):
+                 shortener: IdentifierShortener, multiline=False):
     tokens = html_lexer.tokenize(graph.root.content)
     output = []
     raw_tag = None
@@ -751,10 +795,17 @@ def _render_html(graph: DependencyGraph, output_path: Path,
             )
         index += 1
 
-    return remove_space_before_doctype("".join(output))
+    result = remove_space_before_doctype("".join(output))
+    if multiline:
+        result = _format_multiline_html(
+            result,
+            html_lexer,
+            preserve_text_document=preserve_text_document,
+        )
+    return result
 
 
-def build_bundle(html_path: Path, output_path: Path):
+def build_bundle(html_path: Path, output_path: Path, multiline=False):
     html_lexer = HTMLLexer()
     css_lexer = CssLexer()
     js_lexer = JsLexer()
@@ -774,5 +825,6 @@ def build_bundle(html_path: Path, output_path: Path):
         css_lexer,
         js_lexer,
         shortener,
+        multiline=multiline,
     )
     return bundled, graph

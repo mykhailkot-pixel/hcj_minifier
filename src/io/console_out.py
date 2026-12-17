@@ -1,4 +1,5 @@
 import argparse
+from base64 import b64encode
 import os
 from pathlib import Path
 import sys
@@ -37,6 +38,17 @@ def _progress_bar(saved_fraction, color_enabled, color="green"):
     return bar + _colorize("░" * saved_segments, "gray", color_enabled)
 
 
+def _dataurl_bar(payload_size, dataurl_size, color_enabled):
+    overhead_fraction = (
+        max(0, min(1, (dataurl_size - payload_size) / dataurl_size))
+        if dataurl_size else 0
+    )
+    overhead_segments = round(_PROGRESS_WIDTH * overhead_fraction)
+    payload_segments = _PROGRESS_WIDTH - overhead_segments
+    bar = _colorize("█" * payload_segments, "green", color_enabled)
+    return bar + _colorize("░" * overhead_segments, "gray", color_enabled)
+
+
 def _enable_unicode_stdout():
     encoding = getattr(sys.stdout, "encoding", None)
     if not encoding:
@@ -54,6 +66,8 @@ def print_size_report(
     output_path: Path,
     graph: DependencyGraph,
     dependency_count: int,
+    html_bundle_size=None,
+    dataurl=False,
 ):
     _enable_unicode_stdout()
     color_enabled = sys.stdout.isatty() and "NO_COLOR" not in os.environ
@@ -64,13 +78,16 @@ def print_size_report(
         if edge.source == html_path and edge.target not in source_paths
     )
     original_sizes = {path: path.stat().st_size for path in source_paths}
-    bundled_size = output_path.stat().st_size
+    output_size = output_path.stat().st_size
+    report_bundle_size = (
+        output_size if html_bundle_size is None else html_bundle_size
+    )
     bundled_sizes = {
         path: graph.bundled_sizes.get(path, 0)
         for path in source_paths
         if path != html_path
     }
-    bundled_sizes[html_path] = bundled_size - sum(bundled_sizes.values())
+    bundled_sizes[html_path] = report_bundle_size - sum(bundled_sizes.values())
 
     original_total = sum(original_sizes.values())
     source_kinds = {
@@ -113,7 +130,10 @@ def print_size_report(
             saved_size = original_size - minified_size
             reduction = saved_size / original_size * 100 if original_size else 0
             original_share = original_size / original_total * 100 if original_total else 0
-            bundled_share = minified_size / bundled_size * 100 if bundled_size else 0
+            bundled_share = (
+                minified_size / report_bundle_size * 100
+                if report_bundle_size else 0
+            )
             label = (
                 path.name
                 if path == html_path
@@ -152,7 +172,7 @@ def print_size_report(
                 f"{_format_percent(bundled_share)}%"
             )
 
-    saved_total = original_total - bundled_size
+    saved_total = original_total - report_bundle_size
     overall_reduction = saved_total / original_total * 100 if original_total else 0
     print()
     print(_colorize("  OVERALL", "cyan", color_enabled))
@@ -162,7 +182,7 @@ def print_size_report(
         else f"grew {_format_bytes(-saved_total)}"
     )
     overall_line = (
-        f"  {_format_bytes(original_total)} → {_format_bytes(bundled_size)} · "
+        f"  {_format_bytes(original_total)} → {_format_bytes(report_bundle_size)} · "
         f"{overall_saved} · {_format_percent(overall_reduction)}% smaller"
     )
     print(_colorize(
@@ -174,6 +194,23 @@ def print_size_report(
     overall_color = "green" if saved_total > 0 else "gray"
     overall_bar = _progress_bar(overall_fraction, color_enabled, overall_color)
     print(f"  {overall_bar}")
+    if dataurl and html_bundle_size is not None:
+        url_overhead = output_size - html_bundle_size
+        url_growth = (
+            url_overhead / html_bundle_size * 100
+            if html_bundle_size else 0
+        )
+        print()
+        print(_colorize("  DATA URL ENCODING", "cyan", color_enabled))
+        print(
+            f"  {_format_bytes(html_bundle_size)} → {_format_bytes(output_size)} · "
+            f"added {_format_bytes(url_overhead)} · "
+            f"{_format_percent(url_growth)}% overhead"
+        )
+        print(
+            f"  {_dataurl_bar(html_bundle_size, output_size, color_enabled)}  "
+            f"{_colorize('minified HTML → Base64 overhead', 'gray', color_enabled)}"
+        )
 
 
 def main(argv=None):
@@ -190,6 +227,16 @@ def main(argv=None):
         nargs="?",
         help="destination HTML file (defaults to <input>.min.html beside the input)",
     )
+    parser.add_argument(
+        "--multiline",
+        action="store_true",
+        help="format the bundled HTML across multiple lines",
+    )
+    parser.add_argument(
+        "--dataurl",
+        action="store_true",
+        help="write the bundled HTML as a Base64 data:text/html URL",
+    )
     args = parser.parse_args(argv)
 
     html_path = args.html_file.resolve()
@@ -204,11 +251,29 @@ def main(argv=None):
         parser.error("output file must be different from the input HTML file")
 
     try:
-        bundled_html, graph = build_bundle(html_path, output_path)
-        output_path.write_text(bundled_html, encoding="utf-8")
+        bundled_html, graph = build_bundle(
+            html_path,
+            output_path,
+            multiline=args.multiline,
+        )
+        raw_bundle_size = len(bundled_html.encode("utf-8"))
+        output = (
+            "data:text/html;base64,"
+            + b64encode(bundled_html.encode("utf-8")).decode("ascii")
+            if args.dataurl
+            else bundled_html
+        )
+        output_path.write_text(output, encoding="utf-8")
     except (OSError, UnicodeError, ValueError) as error:
         print(f"hcjm: error: {error}", file=sys.stderr)
         return 1
 
-    print_size_report(html_path, output_path, graph, len(graph.edges))
+    print_size_report(
+        html_path,
+        output_path,
+        graph,
+        len(graph.edges),
+        html_bundle_size=raw_bundle_size,
+        dataurl=args.dataurl,
+    )
     return 0
