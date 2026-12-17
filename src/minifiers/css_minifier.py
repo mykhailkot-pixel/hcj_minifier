@@ -3,7 +3,7 @@ from decimal import Decimal
 from fractions import Fraction
 import re
 
-from .css_lexer import CssLexer, CssToken, CssTokenType
+from ..lexers.css_lexer import CssLexer, CssToken, CssTokenType
 
 
 _GROUP_AT_RULES = {
@@ -694,3 +694,65 @@ def _optimize_css(source, lexer):
 
 def minify_css_values(source, lexer):
     return _optimize_css(source, lexer)
+
+
+def _tokens_match(left, right):
+    return len(left) == len(right) == 2 and all(
+        actual.type == expected.type and actual.value == expected.value
+        for actual, expected in zip(left, right)
+    )
+
+
+def _needs_separator(lexer: CssLexer, previous: CssToken, current: CssToken):
+    return not _tokens_match(
+        lexer.tokenize(previous.value + current.value),
+        [previous, current],
+    )
+
+
+def _space_is_optional(previous: CssToken, current: CssToken):
+    optional_types = {
+        CssTokenType.COMMA,
+        CssTokenType.SEMICOLON,
+        CssTokenType.OPEN_CURLY,
+        CssTokenType.CLOSE_CURLY,
+    }
+    return previous.type in optional_types or current.type in optional_types
+
+
+def minify_css(source: str, lexer: CssLexer):
+    source = minify_css_values(source, lexer)
+    tokens = lexer.tokenize(source)
+    output = []
+    previous = None
+    cursor = 0
+    pending_space = False
+
+    for index, token in enumerate(tokens):
+        gap = source[cursor:token.start]
+        pending_space = pending_space or bool(gap)
+        cursor = token.end
+
+        if (
+            token.type == CssTokenType.SEMICOLON
+            and index + 1 < len(tokens)
+            and tokens[index + 1].type == CssTokenType.CLOSE_CURLY
+        ):
+            continue
+
+        if token.type == CssTokenType.COMMENT:
+            if token.value.startswith("/*!"):
+                output.append(token.value)
+                previous = None
+            continue
+
+        if previous is not None:
+            if _needs_separator(lexer, previous, token):
+                output.append(" ")
+            elif pending_space and not _space_is_optional(previous, token):
+                output.append(" ")
+        output.append(token.value)
+        previous = token
+        pending_space = False
+
+    return "".join(output)

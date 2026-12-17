@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from hcjm import HTMLTag, build_bundle, main
-from src.html_minifier import (
+from src.minifiers.html_minifier import (
     decode_attribute_value,
     minify_doctype,
     render_tag,

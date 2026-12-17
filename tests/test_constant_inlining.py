@@ -5,9 +5,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from hcjm import HTMLTag, _render_tag, build_bundle, main
-from src.css_lexer import CssLexer
-from src.identifier_mangler import IdentifierShortener
-from src.js_lexer import JsLexer
+from src.lexers.css_lexer import CssLexer
+from src.lexers.identifier_mangler import IdentifierShortener
+from src.lexers.js_lexer import JsLexer
 
 
 class ConstantInliningTests(unittest.TestCase):

@@ -33,7 +33,7 @@ class HTMLToken:
 
 class HTMLLexer:
     def __init__(self):
-        assets_path = Path(__file__).parent.parent / "assets" / "html_lexer.json"
+        assets_path = Path(__file__).resolve().parents[2] / "assets" / "html_lexer.json"
 
         with open(assets_path, encoding="utf-8") as file:
             jsonAssets = json.load(file)

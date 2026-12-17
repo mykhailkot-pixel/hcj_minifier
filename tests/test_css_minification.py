@@ -1,12 +1,12 @@
 import unittest
 
-from hcjm import _minify_css
-from src.css_lexer import CssLexer
+from src.lexers.css_lexer import CssLexer
+from src.minifiers.css_minifier import minify_css
 
 
 class CssMinificationTests(unittest.TestCase):
     def minify(self, source):
-        return _minify_css(source, CssLexer())
+        return minify_css(source, CssLexer())
 
     def test_removes_whitespace_and_non_license_comments(self):
         self.assertEqual(
