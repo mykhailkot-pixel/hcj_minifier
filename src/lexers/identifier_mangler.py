@@ -185,6 +185,7 @@ def _javascript_binding_info(tokens, global_names=(), global_blocked=()):
     blocked = set()
     function_scopes = set()
     global_object_names = set()
+    unbound_names = set()
 
     controls = {"catch", "for", "if", "switch", "while", "with"}
     for index, token in enumerate(tokens):
@@ -410,12 +411,33 @@ def _javascript_binding_info(tokens, global_names=(), global_blocked=()):
     blocked.update(global_blocked)
     rename_indices = set()
     for index, token in enumerate(tokens):
-        if token.type != JsTokenType.IDENTIFIER or (
-            token.value not in all_names and token.value not in global_names
+        if token.type != JsTokenType.IDENTIFIER:
+            continue
+
+        if (
+            index >= 2
+            and tokens[index - 1].value == "."
+            and tokens[index - 2].value in {
+                "window", "self", "globalThis", "frames", "top", "parent", "opener",
+            }
         ):
+            unbound_names.add(token.value)
+        if (
+            token.value in {
+                "window", "self", "globalThis", "frames", "top", "parent", "opener",
+            }
+            and index + 3 < len(tokens)
+            and tokens[index + 1].value == "["
+            and tokens[index + 3].value == "]"
+        ):
+            property_name = _string_value([tokens[index + 2]])
+            if property_name is not None:
+                unbound_names.add(property_name)
+
+        is_property_or_key = _is_js_property_or_key(tokens, index)
+        if is_property_or_key and not _is_js_shorthand(tokens, index):
             continue
-        if _is_js_property_or_key(tokens, index):
-            continue
+
         bound = index in binding_indices
         if not bound:
             scope = scope_at[index]
@@ -426,10 +448,24 @@ def _javascript_binding_info(tokens, global_names=(), global_blocked=()):
                 scope = parents[scope]
         if not bound and token.value in global_names and token.value not in blocked:
             bound = True
-        if bound and token.value not in blocked:
+        if not bound:
+            unbound_names.add(token.value)
+        if (
+            bound
+            and not is_property_or_key
+            and token.value not in blocked
+            and (token.value in all_names or token.value in global_names)
+        ):
             rename_indices.add(index)
 
-    return bindings, rename_indices, blocked, global_object_names, binding_indices
+    return (
+        bindings,
+        rename_indices,
+        blocked,
+        global_object_names,
+        binding_indices,
+        unbound_names,
+    )
 
 
 def _selector_tokens(tokens):
@@ -649,6 +685,7 @@ class IdentifierShortener:
         self.js_lexer = js_lexer
         self.css_lexer = css_lexer
         self.dom_counts = {}
+        self.dom_global_names = set()
         self.js_sources = []
         self.js_global_names = set()
         self.js_global_object_names = set()
@@ -735,7 +772,15 @@ class IdentifierShortener:
         unsafe_dynamic = False
         dynamic_locations = []
         for tokens, global_script, source, source_path, line_offset in self.js_sources:
-            bindings, _, blocked, global_object_names, _ = _javascript_binding_info(tokens)
+            (
+                bindings,
+                _,
+                blocked,
+                global_object_names,
+                _,
+                unbound_names,
+            ) = _javascript_binding_info(tokens)
+            self.dom_global_names.update(unbound_names)
             self.js_blocked_names.update(blocked)
             analyses.append((tokens, global_script, bindings))
             if global_script:
@@ -776,6 +821,7 @@ class IdentifierShortener:
                     self._add_dom(name)
 
         global_names = self.js_global_names | self.js_global_object_names
+        self.dom_global_names.difference_update(global_names)
         for tokens, _, _, _, _ in self.js_sources:
             for token in tokens:
                 if token.type != JsTokenType.TEMPLATE:
@@ -798,7 +844,7 @@ class IdentifierShortener:
                 self.js_global_names if global_script
                 else self.js_global_object_names
             )
-            _, rename_indices, _, _, _ = _javascript_binding_info(
+            _, rename_indices, _, _, _, _ = _javascript_binding_info(
                 tokens,
                 global_names=global_names,
                 global_blocked=self.js_blocked_names,
@@ -842,7 +888,11 @@ class IdentifierShortener:
                 alias = next(available)
             aliases[name] = alias
 
-        self.dom_map = {name: aliases[name] for name in self.dom_counts}
+        self.dom_map = {
+            name: aliases[name]
+            for name in self.dom_counts
+            if name not in self.dom_global_names
+        }
         self.js_map = {
             name: aliases[name] for name in js_counts
             if name in aliases and name not in self.js_blocked_names
@@ -859,7 +909,7 @@ class IdentifierShortener:
         if len(self.js_sources) != 1:
             return []
 
-        _, _, _, _, binding_indices = _javascript_binding_info(tokens)
+        _, _, _, _, binding_indices, _ = _javascript_binding_info(tokens)
         used_names = set(self.js_reserved) | set(self.js_lexer.keywords)
         available = self._short_names()
         edits = []
@@ -992,7 +1042,7 @@ class IdentifierShortener:
         if not tokens:
             return source
 
-        _, rename_indices, blocked, _, binding_indices = _javascript_binding_info(tokens)
+        _, rename_indices, blocked, _, binding_indices, _ = _javascript_binding_info(tokens)
         replacements = []
         seen_declarations = set()
 
@@ -1217,7 +1267,7 @@ class IdentifierShortener:
             self.js_global_names if global_script
             else self.js_global_object_names
         )
-        _, rename_indices, _, _, _ = _javascript_binding_info(
+        _, rename_indices, _, _, _, _ = _javascript_binding_info(
             tokens,
             global_names=global_names,
             global_blocked=self.js_blocked_names,
@@ -1251,7 +1301,11 @@ class IdentifierShortener:
 def _is_js_property_or_key(tokens, index):
     if index and tokens[index - 1].value in (".", "?."):
         return True
-    if index + 1 < len(tokens) and tokens[index + 1].value == ":":
+    if (
+        index + 1 < len(tokens)
+        and tokens[index + 1].value == ":"
+        and (index == 0 or tokens[index - 1].value != "?")
+    ):
         return True
     if (
         index > 0

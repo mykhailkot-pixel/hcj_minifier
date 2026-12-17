@@ -69,6 +69,35 @@ class ConstantInliningTests(unittest.TestCase):
         result = self.shorten("const shared=20;", ("console.log(shared);",))
         self.assertIn("const ", result)
 
+    def test_preserves_dom_ids_used_as_javascript_named_globals(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            html = root / "index.html"
+            html.write_text(
+                '<canvas id="c"></canvas><script src="main.js"></script>',
+                encoding="utf-8",
+            )
+            (root / "main.js").write_text(
+                "const ctx=c.getContext('2d');",
+                encoding="utf-8",
+            )
+
+            bundled, _ = build_bundle(html, root / "out.html")
+
+        self.assertIn("<canvas id=c>", bundled)
+        self.assertIn("c.getContext(", bundled)
+
+    def test_preserves_ids_referenced_on_global_objects(self):
+        for reference in ("window.c", "window['c']", "self.c", "globalThis.c"):
+            with self.subTest(reference=reference):
+                shortener = IdentifierShortener(JsLexer(), CssLexer())
+                shortener.add_html_id("c")
+                shortener.collect_js(f"const ctx={reference};")
+
+                dom_map, _ = shortener.build()
+
+                self.assertNotIn("c", dom_map)
+
     def test_does_not_block_bindings_mentioned_only_in_template_text(self):
         source = "let tasks=[];const size=tasks.length;console.log(`${size} tasks`);"
         shortener = IdentifierShortener(JsLexer(), CssLexer())
@@ -101,6 +130,12 @@ class ConstantInliningTests(unittest.TestCase):
 
         self.assertIn("input:", result)
         self.assertIn("[key]", result)
+
+    def test_mangles_identifiers_in_ternary_consequent(self):
+        source = "const longName=makeValue();const result=flag?longName:0;"
+        result = self.shorten(source)
+
+        self.assertNotIn("longName", result)
 
     def test_minifies_javascript_url_references_consistently(self):
         with TemporaryDirectory() as directory:

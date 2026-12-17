@@ -1,5 +1,6 @@
 import argparse
 from base64 import b64encode
+import gzip
 import os
 from pathlib import Path
 import sys
@@ -29,6 +30,24 @@ def _colorize(value, color, enabled):
 
 def _format_bytes(value):
     return f"{value:,} B"
+
+
+def _build_gzipped_dataurl(html):
+    compressed_html = gzip.compress(
+        html.encode("utf-8"),
+        compresslevel=9,
+        mtime=0,
+    )
+    compressed_payload = b64encode(compressed_html).decode("ascii")
+    loader = (
+        "<script>new Response(new Blob([Uint8Array.from(atob('"
+        f"{compressed_payload}"
+        "'),c=>c.charCodeAt(0))]).stream().pipeThrough("
+        "new DecompressionStream('gzip'))).text().then(h=>{document.open();"
+        "document.write(h);document.close()})</script>"
+    )
+    encoded_loader = b64encode(loader.encode("utf-8")).decode("ascii")
+    return f"data:text/html;base64,{encoded_loader}", len(compressed_html)
 
 
 def _progress_bar(saved_fraction, color_enabled, color="green"):
@@ -68,6 +87,7 @@ def print_size_report(
     dependency_count: int,
     html_bundle_size=None,
     dataurl=False,
+    dataurl_gzip_size=None,
 ):
     _enable_unicode_stdout()
     color_enabled = sys.stdout.isatty() and "NO_COLOR" not in os.environ
@@ -202,14 +222,23 @@ def print_size_report(
         )
         print()
         print(_colorize("  DATA URL ENCODING", "cyan", color_enabled))
-        print(
-            f"  {_format_bytes(html_bundle_size)} → {_format_bytes(output_size)} · "
-            f"added {_format_bytes(url_overhead)} · "
-            f"{_format_percent(url_growth)}% overhead"
-        )
+        if dataurl_gzip_size is not None:
+            print(
+                f"  {_format_bytes(html_bundle_size)} → "
+                f"{_format_bytes(dataurl_gzip_size)} gzip → "
+                f"{_format_bytes(output_size)} Base64 URL"
+            )
+            encoding_label = "minified HTML → gzip loader + Base64 URL"
+        else:
+            print(
+                f"  {_format_bytes(html_bundle_size)} → {_format_bytes(output_size)} · "
+                f"added {_format_bytes(url_overhead)} · "
+                f"{_format_percent(url_growth)}% overhead"
+            )
+            encoding_label = "minified HTML → Base64 overhead"
         print(
             f"  {_dataurl_bar(html_bundle_size, output_size, color_enabled)}  "
-            f"{_colorize('minified HTML → Base64 overhead', 'gray', color_enabled)}"
+            f"{_colorize(encoding_label, 'gray', color_enabled)}"
         )
 
 
@@ -245,7 +274,7 @@ def main(argv=None):
     parser.add_argument(
         "--dataurl",
         action="store_true",
-        help="write the bundled HTML as a Base64 data:text/html URL",
+        help="write a gzip-compressed, browser-decompressed Base64 data:text/html URL",
     )
     args = parser.parse_args(argv)
 
@@ -267,12 +296,11 @@ def main(argv=None):
             multiline=args.multiline,
         )
         raw_bundle_size = len(bundled_html.encode("utf-8"))
-        output = (
-            "data:text/html;base64,"
-            + b64encode(bundled_html.encode("utf-8")).decode("ascii")
-            if args.dataurl
-            else bundled_html
-        )
+        dataurl_gzip_size = None
+        if args.dataurl:
+            output, dataurl_gzip_size = _build_gzipped_dataurl(bundled_html)
+        else:
+            output = bundled_html
         output_path.write_text(output, encoding="utf-8")
     except (OSError, UnicodeError, ValueError) as error:
         print(f"hcjm: error: {error}", file=sys.stderr)
@@ -285,6 +313,7 @@ def main(argv=None):
         len(graph.edges),
         html_bundle_size=raw_bundle_size,
         dataurl=args.dataurl,
+        dataurl_gzip_size=dataurl_gzip_size,
     )
     warn_missing_dependencies(graph.missing_dependencies)
     return 0

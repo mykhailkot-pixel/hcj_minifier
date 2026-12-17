@@ -13,4 +13,4 @@ By default, the output is written beside the input as `input.min.html`.
 Options:
 
 - `--multiline`: format the bundled HTML across multiple lines.
-- `--dataurl`: write the result as a Base64 `data:text/html` URL.
+- `--dataurl`: write a gzip-compressed Base64 `data:text/html` URL. The page decompresses itself in browsers supporting `DecompressionStream`.

@@ -1,7 +1,9 @@
 from contextlib import redirect_stdout
 from base64 import b64decode
+import gzip
 from io import StringIO
 from pathlib import Path
+import re
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 import unittest
@@ -84,8 +86,17 @@ class ConsoleOutputTests(unittest.TestCase):
             self.assertEqual(result, 0)
             value = output.read_text(encoding="utf-8")
             self.assertTrue(value.startswith("data:text/html;base64,"))
-            bundled_html = b64decode(
+            loader = b64decode(
                 value.removeprefix("data:text/html;base64,")
+            ).decode("utf-8")
+            self.assertIn("new DecompressionStream('gzip')", loader)
+            self.assertIn("document.open()", loader)
+            compressed_payload = re.search(
+                r"atob\('([A-Za-z0-9+/=]+)'\)", loader
+            )
+            self.assertIsNotNone(compressed_payload)
+            bundled_html = gzip.decompress(
+                b64decode(compressed_payload.group(1))
             ).decode("utf-8")
             self.assertEqual(
                 bundled_html,
@@ -101,7 +112,11 @@ class ConsoleOutputTests(unittest.TestCase):
                 overall_size_line,
             )
             self.assertIn("DATA URL ENCODING", report.getvalue())
-            self.assertIn("minified HTML \u2192 Base64 overhead", report.getvalue())
+            self.assertIn("gzip \u2192", report.getvalue())
+            self.assertIn(
+                "minified HTML \u2192 gzip loader + Base64 URL",
+                report.getvalue(),
+            )
 
     def test_dataurl_overhead_is_only_counted_in_overall_report(self):
         with TemporaryDirectory() as directory:
